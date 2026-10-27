@@ -1,0 +1,155 @@
+.app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  padding: 0 7vw;
+}
+
+.app-header,
+.app-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.app-header {
+  min-height: 88px;
+  border-bottom: 1px solid #e8e9ee;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: #182230;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  text-decoration: none;
+}
+
+.brand-mark {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 11px;
+  background: #286b55;
+  color: white;
+  font-size: 17px;
+}
+
+.stage-label,
+.app-footer {
+  color: #737b88;
+  font-size: 13px;
+}
+
+.welcome {
+  width: min(100%, 660px);
+  margin: auto;
+  padding: 100px 0;
+}
+
+.eyebrow {
+  margin: 0 0 18px;
+  color: #286b55;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1.3px;
+}
+
+h1 {
+  max-width: 620px;
+  margin: 0;
+  color: #182230;
+  font-size: clamp(38px, 6vw, 60px);
+  font-weight: 650;
+  letter-spacing: -2.8px;
+  line-height: 1.08;
+}
+
+.welcome-copy {
+  max-width: 530px;
+  margin: 22px 0 34px;
+  color: #667085;
+  font-size: 17px;
+  line-height: 1.7;
+}
+
+.health-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  max-width: 460px;
+  padding: 17px 19px;
+  border: 1px solid #e5e8ec;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(24 34 48 / 5%);
+}
+
+.health-card strong {
+  display: block;
+  color: #263445;
+  font-size: 14px;
+}
+
+.health-card p {
+  margin: 5px 0 0;
+  color: #737b88;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.health-indicator {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: #98a2b3;
+}
+
+.health-card--connected .health-indicator {
+  background: #16a36a;
+}
+
+.health-card--error .health-indicator {
+  background: #d04444;
+}
+
+.app-footer {
+  min-height: 64px;
+  border-top: 1px solid #e8e9ee;
+}
+
+@media (max-width: 560px) {
+  .app {
+    padding: 0 22px;
+  }
+
+  .app-header {
+    min-height: 72px;
+  }
+
+  .stage-label {
+    max-width: 130px;
+    text-align: right;
+  }
+
+  .welcome {
+    padding: 76px 0;
+  }
+
+  h1 {
+    letter-spacing: -1.8px;
+  }
+
+  .app-footer {
+    align-items: flex-start;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+  }
+}
