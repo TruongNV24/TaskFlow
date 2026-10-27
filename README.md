@@ -1,6 +1,6 @@
 # TaskFlow
 
-TaskFlow is a task management application for personal and group work. Phase 2 establishes the PostgreSQL database foundation; registration, authentication, task workflows, and group-management UI are not implemented yet.
+TaskFlow is a task management application for personal and group work. The current phase provides PostgreSQL foundations, session-based login, and account registration with email verification. Password recovery, task workflows, and group-management UI are not implemented yet.
 
 ## Technology
 
@@ -69,7 +69,13 @@ Copy-Item .env.example .env
 notepad .env
 ```
 
-Set `DB_HOST`, `DB_PORT`, `DB_NAME`, and `DB_USER` to the local values shown in `.env.example`; set `DB_PASSWORD` to the password for your local PostgreSQL account. Keep `DB_SSL=false` for local PostgreSQL. The real `backend\.env` is ignored by Git; never commit passwords or connection credentials.
+Set `DB_HOST`, `DB_PORT`, `DB_NAME`, and `DB_USER` to the local values shown in `.env.example`; set `DB_PASSWORD` to the password for your local PostgreSQL account. Generate a unique session secret locally and set `SESSION_SECRET` to the generated value:
+
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+```
+
+Keep `DB_SSL=false` for local PostgreSQL. `FRONTEND_ORIGIN` must exactly match the browser origin (the default Vite origin is `http://localhost:5173`). Leave `TRUST_PROXY` empty for local development; in production, set it only to the verified proxy hop count when the API is behind a trusted TLS-terminating proxy. The real `backend\.env` is ignored by Git; never commit passwords, session secrets, or connection credentials.
 
 Then install frontend dependencies:
 
@@ -87,7 +93,7 @@ cd E:\TaskFlow\backend
 npm run migrate
 ```
 
-`node-pg-migrate` records applied migrations in `pgmigrations`; running the command again is safe and applies only pending migrations. The initial migration creates users, groups, memberships, group-scoped projects, and personal or group-scoped tasks. Foreign keys use `RESTRICT` to prevent deleting users, groups, memberships, or projects that still have dependent data. Personal tasks have no group/project/assignee; group tasks require a group, and group creators and assignees must be members. The initial migration is intentionally irreversible to protect data. Do not manually edit the database schema.
+`node-pg-migrate` records applied migrations in `pgmigrations`; running the command again is safe and applies only pending migrations. The latest migration adds `user_sessions`, a dedicated PostgreSQL session store table with an expiry index. Expired sessions are pruned by the session store every 15 minutes. The initial migration creates users, groups, memberships, group-scoped projects, and personal or group-scoped tasks. Foreign keys use `RESTRICT` to prevent deleting users, groups, memberships, or projects that still have dependent data. Personal tasks have no group/project/assignee; group tasks require a group, and group creators and assignees must be members. The initial migration is intentionally irreversible to protect data. Do not manually edit the database schema.
 
 ## Start the backend and frontend
 
@@ -109,7 +115,7 @@ cd E:\TaskFlow\frontend
 npm run dev
 ```
 
-Vite prints the frontend URL (usually `http://localhost:5173`) and proxies `/api` to the backend on port 3000. The existing frontend calls `/api/health`; that endpoint remains independent of database availability.
+Vite prints the frontend URL (usually `http://localhost:5173`) and proxies `/api` to the backend on port 3000. `/api/health` remains independent of database availability; authenticated features require PostgreSQL and the session migration.
 
 ## Verify service and database
 
@@ -120,7 +126,7 @@ Invoke-RestMethod http://localhost:3000/api/health
 Invoke-RestMethod http://localhost:3000/api/health/db
 ```
 
-The first endpoint keeps its existing response, `{ "status": "ok" }`. The database endpoint returns `{ "status": "ok", "database": "ready" }` only when PostgreSQL is reachable and all initial schema tables exist. It returns HTTP 503 with a generic status if the connection or schema is not ready; credentials and internal database errors are not returned.
+The first endpoint keeps its existing response, `{ "status": "ok" }`. The database endpoint returns `{ "status": "ok", "database": "ready" }` only when PostgreSQL is reachable and the required schema tables, including `user_sessions`, exist. It returns HTTP 503 with a generic status if the connection or schema is not ready; credentials and internal database errors are not returned.
 
 The frontend development proxy can also be checked with:
 
@@ -128,6 +134,24 @@ The frontend development proxy can also be checked with:
 Invoke-RestMethod http://localhost:5173/api/health
 Invoke-RestMethod http://localhost:5173/api/health/db
 ```
+
+## Login API
+
+- `POST /api/auth/login` verifies an active account with a bcrypt password hash and starts a server-side session.
+- `POST /api/auth/logout` destroys the current server session and clears its cookie.
+- `GET /api/auth/me` returns the current user's ID, email, and display name, or HTTP 401.
+
+The browser receives only an `HttpOnly`, `SameSite=Lax` session cookie; the session ID is not stored in browser storage. The cookie is `Secure` in production. Unsafe requests require the exact configured `FRONTEND_ORIGIN`, and CORS allows credentials only for that origin. Keep the frontend and API on the same site in deployments using `SameSite=Lax`. The login endpoint is rate-limited per client IP in each backend process; use a shared rate-limit store before deploying multiple API instances.
+
+The existing local database initially has no user accounts. Registration and email verification are implemented, but no default account or password is created.
+
+## Create an account and verify email
+
+The login card also provides account registration. `POST /api/auth/register` accepts `displayName`, `email`, and a password of 12 or more characters (up to bcrypt's 72-byte limit). It creates the user as `pending_verification`, creates default `user_settings`, and sends a 24-hour verification link. Email verification activates the account; only then can it log in. `POST /api/auth/verify-email` consumes the single-use token. Repeated registration requests get the same generic response whether or not an email is already registered.
+
+For local development, registration works without SMTP by returning a verification link in the form response. This development-only behavior is enabled by `DEV_EMAIL_MODE=link` (the default) and is restricted to a loopback frontend origin; the link is not returned in production. Set `DEV_EMAIL_MODE=disabled` to turn off this local shortcut. For Internet deployments, configure SMTP delivery in `backend\.env`: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SECURE`, and `MAIL_FROM` must all be set. `SMTP_SECURE=true` uses direct TLS; set it to `false` for SMTP submission with required STARTTLS. Use credentials for a mail provider or development SMTP capture service. If SMTP is not configured outside local development, registration responds that it is unavailable. Verification tokens are random and only their SHA-256 hashes are stored in PostgreSQL. The verification token is placed in the URL fragment so it is not sent in normal HTTP requests or referrer headers.
+
+The `backend\.env.example` includes the required variable names: `SESSION_SECRET`, `FRONTEND_ORIGIN`, `TRUST_PROXY`, `NODE_ENV`, `DEV_EMAIL_MODE`, the existing `PORT` / `DB_*` settings, and SMTP settings. Never include secret values in logs or source control.
 
 ## Tests and builds
 

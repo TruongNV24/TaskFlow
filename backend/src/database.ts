@@ -50,7 +50,7 @@ export function getDatabaseConfig(
 
 let pool: Pool | undefined
 
-function getPool(): Pool {
+export function getDatabasePool(): Pool {
   if (!pool) {
     pool = new Pool(getDatabaseConfig())
     pool.on('error', () => {
@@ -61,20 +61,24 @@ function getPool(): Pool {
   return pool
 }
 
-export async function checkDatabaseReadiness(): Promise<boolean> {
-  const result = await getPool().query<{
+export async function checkDatabaseReadiness(
+  pool: Pool = getDatabasePool(),
+): Promise<boolean> {
+  const result = await pool.query<{
     users: boolean
     groups: boolean
     group_memberships: boolean
     projects: boolean
     tasks: boolean
+    user_sessions: boolean
   }>(`
     SELECT
       to_regclass('public.users') IS NOT NULL AS users,
       to_regclass('public.groups') IS NOT NULL AS groups,
       to_regclass('public.group_memberships') IS NOT NULL AS group_memberships,
       to_regclass('public.projects') IS NOT NULL AS projects,
-      to_regclass('public.tasks') IS NOT NULL AS tasks
+      to_regclass('public.tasks') IS NOT NULL AS tasks,
+      to_regclass('public.user_sessions') IS NOT NULL AS user_sessions
   `)
 
   const schema = result.rows[0]
@@ -84,6 +88,7 @@ export async function checkDatabaseReadiness(): Promise<boolean> {
       schema.groups &&
       schema.group_memberships &&
       schema.projects &&
-      schema.tasks,
+      schema.tasks &&
+      schema.user_sessions,
   )
 }

@@ -46,9 +46,9 @@
 }
 
 .welcome {
-  width: min(100%, 660px);
+  width: min(100%, 1120px);
   margin: auto;
-  padding: 100px 0;
+  padding: 76px 0;
 }
 
 .eyebrow {
@@ -59,7 +59,14 @@
   letter-spacing: 1.3px;
 }
 
-h1 {
+.welcome-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 430px);
+  align-items: center;
+  gap: clamp(40px, 8vw, 100px);
+}
+
+.welcome-intro h1 {
   max-width: 620px;
   margin: 0;
   color: #182230;
@@ -119,9 +126,161 @@ h1 {
   background: #d04444;
 }
 
+.auth-card {
+  padding: 32px;
+  border: 1px solid #e5e8ec;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 16px 48px rgb(24 34 48 / 8%);
+}
+
+.auth-card h2 {
+  margin: 0;
+  color: #182230;
+  font-size: 28px;
+  letter-spacing: -0.8px;
+}
+
+.auth-copy,
+.user-email,
+.session-copy,
+.session-check {
+  color: #667085;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.auth-copy {
+  margin: 9px 0 24px;
+}
+
+.session-check {
+  margin: -10px 0 16px;
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+}
+
+.login-form label {
+  margin: 0 0 7px;
+  color: #344054;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.login-form input {
+  width: 100%;
+  min-height: 46px;
+  margin-bottom: 18px;
+  padding: 0 12px;
+  border: 1px solid #d0d5dd;
+  border-radius: 9px;
+  color: #182230;
+  font: inherit;
+}
+
+.login-form input:focus {
+  border-color: #286b55;
+  outline: 3px solid rgb(40 107 85 / 14%);
+}
+
+.primary-button {
+  display: inline-flex;
+  min-height: 46px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 9px;
+  background: #286b55;
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.primary-button:hover:not(:disabled) {
+  background: #205841;
+}
+
+.primary-button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.form-message {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.form-message--error {
+  color: #b42318;
+}
+
+.form-message--success {
+  color: #18794e;
+}
+
+.signed-in .eyebrow {
+  margin-bottom: 14px;
+}
+
+.user-email {
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.session-copy {
+  margin: 18px 0 24px;
+}
+
+.signed-in .primary-button {
+  width: 100%;
+}
+
+.text-button {
+  margin-top: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #286b55;
+  font: inherit;
+  font-size: 13px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.verification-link {
+  display: block;
+  margin-top: 12px;
+  color: #286b55;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .app-footer {
   min-height: 64px;
   border-top: 1px solid #e8e9ee;
+}
+
+@media (max-width: 760px) {
+  .welcome {
+    padding: 56px 0;
+  }
+
+  .welcome-layout {
+    grid-template-columns: 1fr;
+    gap: 38px;
+  }
+
+  .welcome-intro h1 {
+    letter-spacing: -1.8px;
+  }
 }
 
 @media (max-width: 560px) {
@@ -139,11 +298,11 @@ h1 {
   }
 
   .welcome {
-    padding: 76px 0;
+    padding: 44px 0;
   }
 
-  h1 {
-    letter-spacing: -1.8px;
+  .auth-card {
+    padding: 25px 21px;
   }
 
   .app-footer {

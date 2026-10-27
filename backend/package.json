@@ -9,16 +9,25 @@
     "start": "node dist/index.js",
     "typecheck": "tsc --project tsconfig.json --noEmit",
     "migrate": "node-pg-migrate up --config-file migrate.config.mjs",
-    "test": "tsx --test test/database.test.ts"
+    "test": "tsx --test test/database.test.ts test/auth.test.ts"
   },
   "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "connect-pg-simple": "^10.0.0",
+    "cors": "^2.8.6",
     "dotenv": "^17.2.3",
     "express": "^5.1.0",
+    "express-rate-limit": "^8.7.1",
+    "express-session": "^1.19.0",
     "node-pg-migrate": "^9.0.0",
+    "nodemailer": "^10.2.1",
     "pg": "^8.23.1"
   },
   "devDependencies": {
+    "@types/connect-pg-simple": "^7.0.3",
+    "@types/cors": "^2.8.19",
     "@types/express": "^5.0.3",
+    "@types/express-session": "^1.19.0",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.23.1",
     "tsx": "^4.20.6",
