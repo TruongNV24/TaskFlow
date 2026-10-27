@@ -1,6 +1,6 @@
 # TaskFlow
 
-TaskFlow is a task management application for personal and group work. The current phase provides PostgreSQL foundations, session-based login, and account registration with email verification. Password recovery, task workflows, and group-management UI are not implemented yet.
+TaskFlow is a task management application for personal and group work. The current phase provides PostgreSQL foundations, session-based login, account registration with email verification, and a personal task-management page. Password recovery and group-management UI are not implemented yet.
 
 ## Technology
 
@@ -144,6 +144,20 @@ Invoke-RestMethod http://localhost:5173/api/health/db
 The browser receives only an `HttpOnly`, `SameSite=Lax` session cookie; the session ID is not stored in browser storage. The cookie is `Secure` in production. Unsafe requests require the exact configured `FRONTEND_ORIGIN`, and CORS allows credentials only for that origin. Keep the frontend and API on the same site in deployments using `SameSite=Lax`. The login endpoint is rate-limited per client IP in each backend process; use a shared rate-limit store before deploying multiple API instances.
 
 The existing local database initially has no user accounts. Registration and email verification are implemented, but no default account or password is created.
+
+## Personal task page
+
+After signing in, the home page shows **Công việc của tôi**. It supports creating, editing, completing/reopening, and archiving personal tasks, with server-side search, status/priority filters, due-date views, sorting, pagination, and counts. Personal task queries are scoped to the current session owner and exclude group tasks; the API does not accept a client-supplied owner ID. The today view uses the browser's local timezone. Archiving sets `archived_at` and preserves related task history.
+
+Authenticated task endpoints:
+
+- `GET /api/tasks` lists personal tasks. Query options: `view` (`all`, `today`, `upcoming`, `overdue`, `completed`), `status`, `priority`, `search`, `sort` (`due`, `priority`, `created`), `page`, and `pageSize` (maximum 50). The today view also requires ISO `dayStart` and `dayEnd` values.
+- `GET /api/tasks/:taskId` reads one personal task.
+- `POST /api/tasks` creates a personal task from `title`, optional `description`, `status`, `priority`, and `dueAt`.
+- `PATCH /api/tasks/:taskId` updates those task fields.
+- `DELETE /api/tasks/:taskId` archives the task rather than physically deleting it.
+
+The endpoints use the existing session authentication and PostgreSQL schema. No migration is needed.
 
 ## Create an account and verify email
 

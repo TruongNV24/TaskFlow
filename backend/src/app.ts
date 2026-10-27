@@ -8,6 +8,7 @@ import { createAuthRouter } from './auth-routes.js'
 import { createAuthService, type AuthService } from './auth.js'
 import { checkDatabaseReadiness, getDatabasePool } from './database.js'
 import { createVerificationEmailSender } from './email.js'
+import { createTaskRouter } from './task-routes.js'
 
 const sessionCookieName = 'taskflow.sid'
 const sessionMaxAgeMs = 8 * 60 * 60 * 1000
@@ -198,6 +199,13 @@ export function createApp(options: AppOptions = {}) {
       },
     ),
   )
+
+  if (pool) {
+    app.use(
+      '/api/tasks',
+      createTaskRouter(pool, authService, cookieOptions),
+    )
+  }
 
   app.use(
     (

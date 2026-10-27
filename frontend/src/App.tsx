@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import MyTasks from './MyTasks.js'
 import './App.css'
 
 type HealthStatus = 'checking' | 'connected' | 'error'
@@ -330,6 +331,16 @@ function App() {
     } finally {
       setIsSubmitting(false)
     }
+  }
+
+  if (sessionStatus === 'authenticated' && user) {
+    return (
+      <MyTasks
+        user={user}
+        onLogout={() => void handleLogout()}
+        logoutBusy={isSubmitting}
+      />
+    )
   }
 
   return (

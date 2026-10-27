@@ -1,0 +1,933 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import './Tasks.css'
+
+interface User {
+  id: string
+  email: string
+  displayName: string
+}
+
+interface TaskLabel {
+  id: string
+  name: string
+  color: string | null
+}
+
+type TaskStatus = 'todo' | 'in_progress' | 'done' | 'cancelled'
+type TaskPriority = 'low' | 'medium' | 'high' | 'urgent'
+type TaskView = 'all' | 'today' | 'upcoming' | 'overdue' | 'completed'
+type TaskSort = 'due' | 'priority' | 'created'
+
+interface Task {
+  id: string
+  title: string
+  description: string | null
+  status: TaskStatus
+  priority: TaskPriority
+  due_at: string | null
+  completed_at: string | null
+  created_at: string
+  updated_at: string
+  labels: TaskLabel[]
+}
+
+interface TaskStats {
+  total: number
+  todo: number
+  in_progress: number
+  done: number
+}
+
+interface TaskListResponse {
+  tasks: Task[]
+  total: number
+  page: number
+  pageSize: number
+  stats: TaskStats
+}
+
+interface TaskForm {
+  title: string
+  description: string
+  status: TaskStatus
+  priority: TaskPriority
+  dueAt: string
+}
+
+const initialForm: TaskForm = {
+  title: '',
+  description: '',
+  status: 'todo',
+  priority: 'medium',
+  dueAt: '',
+}
+
+const viewOptions: Array<{ value: TaskView; label: string }> = [
+  { value: 'all', label: 'Tất cả' },
+  { value: 'today', label: 'Hôm nay' },
+  { value: 'upcoming', label: 'Sắp tới' },
+  { value: 'overdue', label: 'Quá hạn' },
+  { value: 'completed', label: 'Đã hoàn thành' },
+]
+
+const statusLabels: Record<TaskStatus, string> = {
+  todo: 'Chưa bắt đầu',
+  in_progress: 'Đang thực hiện',
+  done: 'Hoàn thành',
+  cancelled: 'Đã hủy',
+}
+
+const priorityLabels: Record<TaskPriority, string> = {
+  low: 'Thấp',
+  medium: 'Bình thường',
+  high: 'Cao',
+  urgent: 'Khẩn cấp',
+}
+
+function getErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback
+}
+
+async function readApiError(response: Response, fallback: string) {
+  const result: unknown = await response.json().catch(() => null)
+  if (
+    typeof result === 'object' &&
+    result !== null &&
+    'message' in result &&
+    typeof result.message === 'string'
+  ) {
+    return result.message
+  }
+  return fallback
+}
+
+function localDateTimeValue(value: string | null) {
+  if (!value) {
+    return ''
+  }
+  const date = new Date(value)
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+  return local.toISOString().slice(0, 16)
+}
+
+function formatDueDate(value: string) {
+  return new Intl.DateTimeFormat('vi-VN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(value))
+}
+
+function isOverdue(task: Task) {
+  return (
+    task.due_at !== null &&
+    task.status !== 'done' &&
+    task.status !== 'cancelled' &&
+    new Date(task.due_at).getTime() < Date.now()
+  )
+}
+
+function Icon({
+  name,
+  size = 18,
+}: {
+  name: 'grid' | 'check' | 'users' | 'folder' | 'bell' | 'settings' | 'plus' | 'search' | 'menu' | 'more' | 'calendar' | 'close'
+  size?: number
+}) {
+  const paths: Record<typeof name, React.ReactNode> = {
+    grid: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /></>,
+    check: <><path d="m5 12 4 4L19 6" /><path d="M21 12a9 9 0 1 1-4.1-7.55" /></>,
+    users: <><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="10" cy="7" r="4" /><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></>,
+    folder: <><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></>,
+    bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>,
+    settings: <><circle cx="12" cy="12" r="3" /><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.6.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.6-.9l-1.7.7-1.4-2.4L7.5 15a8 8 0 0 1 0-1.9L6.1 12l1.4-2.4 1.7.7a8 8 0 0 1 1.6-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.6.9l1.7-.7 1.4 2.4-1.4 1.1a8 8 0 0 1-.1 1.9Z" /></>,
+    plus: <><path d="M12 5v14M5 12h14" /></>,
+    search: <><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></>,
+    menu: <><path d="M4 6h16M4 12h16M4 18h16" /></>,
+    more: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
+    calendar: <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 11h18" /></>,
+    close: <><path d="m18 6-12 12M6 6l12 12" /></>,
+  }
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {paths[name]}
+    </svg>
+  )
+}
+
+function TaskDialog({
+  task,
+  busy,
+  onClose,
+  onSave,
+}: {
+  task: Task | null
+  busy: boolean
+  onClose: () => void
+  onSave: (form: TaskForm) => Promise<void>
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const titleRef = useRef<HTMLInputElement>(null)
+  const [form, setForm] = useState<TaskForm>(() =>
+    task
+      ? {
+          title: task.title,
+          description: task.description ?? '',
+          status: task.status,
+          priority: task.priority,
+          dueAt: localDateTimeValue(task.due_at),
+        }
+      : initialForm,
+  )
+  const [formError, setFormError] = useState('')
+
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (dialog && !dialog.open) {
+      dialog.showModal()
+      titleRef.current?.focus()
+    }
+  }, [task])
+
+  function close() {
+    if (!busy) {
+      dialogRef.current?.close()
+      onClose()
+    }
+  }
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) {
+      return
+    }
+    const title = form.title.trim()
+    if (!title) {
+      setFormError('Vui lòng nhập tên công việc.')
+      titleRef.current?.focus()
+      return
+    }
+    if (title.length > 200 || form.description.length > 5000) {
+      setFormError('Tên tối đa 200 ký tự và mô tả tối đa 5.000 ký tự.')
+      return
+    }
+    setFormError('')
+    try {
+      await onSave({ ...form, title })
+    } catch (error) {
+      setFormError(getErrorMessage(error, 'Không thể lưu công việc.'))
+    }
+  }
+
+  return (
+    <dialog
+      className="task-dialog"
+      ref={dialogRef}
+      onCancel={(event) => {
+        event.preventDefault()
+        close()
+      }}
+      onClick={(event) => {
+        if (event.target === dialogRef.current) {
+          close()
+        }
+      }}
+      aria-labelledby="task-dialog-title"
+    >
+      <form className="task-form" onSubmit={(event) => void submit(event)}>
+        <div className="dialog-heading">
+          <div>
+            <p className="section-eyebrow">{task ? 'CẬP NHẬT' : 'CÔNG VIỆC MỚI'}</p>
+            <h2 id="task-dialog-title">
+              {task ? 'Chỉnh sửa công việc' : 'Tạo công việc'}
+            </h2>
+          </div>
+          <button className="icon-button" type="button" onClick={close} aria-label="Đóng">
+            <Icon name="close" />
+          </button>
+        </div>
+        <label htmlFor="task-title">Tên công việc <span aria-hidden="true">*</span></label>
+        <input
+          ref={titleRef}
+          id="task-title"
+          autoFocus
+          maxLength={200}
+          required
+          value={form.title}
+          onChange={(event) => setForm({ ...form, title: event.target.value })}
+          placeholder="Ví dụ: Hoàn thiện bản đề xuất"
+        />
+        <label htmlFor="task-description">Mô tả</label>
+        <textarea
+          id="task-description"
+          rows={4}
+          maxLength={5000}
+          value={form.description}
+          onChange={(event) => setForm({ ...form, description: event.target.value })}
+          placeholder="Thêm thông tin cần thiết cho công việc này"
+        />
+        <div className="form-grid">
+          <div>
+            <label htmlFor="task-status">Trạng thái</label>
+            <select
+              id="task-status"
+              value={form.status}
+              onChange={(event) =>
+                setForm({ ...form, status: event.target.value as TaskStatus })
+              }
+            >
+              {Object.entries(statusLabels).map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="task-priority">Mức ưu tiên</label>
+            <select
+              id="task-priority"
+              value={form.priority}
+              onChange={(event) =>
+                setForm({ ...form, priority: event.target.value as TaskPriority })
+              }
+            >
+              {Object.entries(priorityLabels).map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <label htmlFor="task-due">Hạn hoàn thành</label>
+        <input
+          id="task-due"
+          type="datetime-local"
+          value={form.dueAt}
+          onChange={(event) => setForm({ ...form, dueAt: event.target.value })}
+        />
+        {formError && <p className="field-error" role="alert">{formError}</p>}
+        <div className="dialog-actions">
+          <button className="button button--secondary" type="button" onClick={close} disabled={busy}>
+            Hủy
+          </button>
+          <button className="button button--primary" type="submit" disabled={busy}>
+            {busy ? 'Đang lưu…' : task ? 'Lưu thay đổi' : 'Tạo công việc'}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  )
+}
+
+function ArchiveConfirmation({
+  task,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  task: Task
+  busy: boolean
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    const dialog = dialogRef.current
+    dialog?.showModal()
+    return () => {
+      if (dialog?.open) dialog.close()
+    }
+  }, [])
+
+  function close() {
+    if (!busy) {
+      dialogRef.current?.close()
+      onCancel()
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="task-dialog confirmation-dialog"
+      aria-labelledby="archive-title"
+      aria-describedby="archive-description"
+      onCancel={(event) => {
+        event.preventDefault()
+        close()
+      }}
+      onClick={(event) => {
+        if (event.target === dialogRef.current) close()
+      }}
+    >
+      <div className="confirmation-content">
+        <span className="state-icon state-icon--archive"><Icon name="folder" /></span>
+        <h2 id="archive-title">Lưu trữ công việc?</h2>
+        <p id="archive-description">
+          <strong>{task.title}</strong> sẽ được lưu trữ thay vì xóa vĩnh viễn.
+        </p>
+        <div className="dialog-actions">
+          <button className="button button--secondary" type="button" disabled={busy} onClick={close} autoFocus>
+            Giữ lại
+          </button>
+          <button className="button button--danger" type="button" disabled={busy} onClick={onConfirm}>
+            {busy ? 'Đang lưu trữ…' : 'Lưu trữ'}
+          </button>
+        </div>
+      </div>
+    </dialog>
+  )
+}
+
+export default function MyTasks({
+  user,
+  onLogout,
+  logoutBusy,
+}: {
+  user: User
+  onLogout: () => void
+  logoutBusy: boolean
+}) {
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [stats, setStats] = useState<TaskStats>({
+    total: 0,
+    todo: 0,
+    in_progress: 0,
+    done: 0,
+  })
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [view, setView] = useState<TaskView>('all')
+  const [status, setStatus] = useState('')
+  const [priority, setPriority] = useState('')
+  const [sort, setSort] = useState<TaskSort>('due')
+  const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [loadedQueryKey, setLoadedQueryKey] = useState('')
+  const [loadErrorState, setLoadErrorState] = useState<{
+    queryKey: string
+    message: string
+  } | null>(null)
+  const [toast, setToast] = useState('')
+  const [editingTask, setEditingTask] = useState<Task | null>(null)
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [archivingTask, setArchivingTask] = useState<Task | null>(null)
+  const [archiveBusy, setArchiveBusy] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pageSize = 20
+  const pageCount = Math.max(1, Math.ceil(total / pageSize))
+  const queryKey = JSON.stringify([
+    view,
+    sort,
+    page,
+    status,
+    priority,
+    debouncedSearch,
+    reloadKey,
+  ])
+  const loading = loadedQueryKey !== queryKey
+  const loadError =
+    loadErrorState?.queryKey === queryKey ? loadErrorState.message : ''
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim())
+      setPage(1)
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [search])
+
+  const loadTasks = useCallback(async (signal: AbortSignal) => {
+    const params = new URLSearchParams({
+      view,
+      sort,
+      page: String(page),
+      pageSize: String(pageSize),
+    })
+    if (status) params.set('status', status)
+    if (priority) params.set('priority', priority)
+    if (debouncedSearch) params.set('search', debouncedSearch)
+    if (view === 'today') {
+      const now = new Date()
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+      params.set('dayStart', start.toISOString())
+      params.set('dayEnd', end.toISOString())
+    }
+
+    try {
+      const response = await fetch(`/api/tasks?${params}`, {
+        credentials: 'include',
+        signal,
+      })
+      if (!response.ok) {
+        throw new Error(await readApiError(response, 'Không thể tải công việc.'))
+      }
+      const result: TaskListResponse = await response.json()
+      if (signal.aborted) return
+      const lastPage = Math.max(1, Math.ceil(result.total / pageSize))
+      if (page > lastPage) {
+        setPage(lastPage)
+        return
+      }
+      setTasks(result.tasks)
+      setTotal(result.total)
+      setStats({
+        total: Number(result.stats.total),
+        todo: Number(result.stats.todo),
+        in_progress: Number(result.stats.in_progress),
+        done: Number(result.stats.done),
+      })
+      setLoadedQueryKey(queryKey)
+    } catch (error) {
+      if (signal.aborted) return
+      setLoadErrorState({
+        queryKey,
+        message: getErrorMessage(error, 'Không thể kết nối máy chủ.'),
+      })
+      setLoadedQueryKey(queryKey)
+    }
+  }, [view, sort, page, status, priority, debouncedSearch, queryKey])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void Promise.resolve().then(() => loadTasks(controller.signal))
+    return () => controller.abort()
+  }, [loadTasks, reloadKey])
+
+  useEffect(() => () => {
+    if (toastTimer.current) clearTimeout(toastTimer.current)
+  }, [])
+
+  function showToast(message: string) {
+    setToast(message)
+    if (toastTimer.current) clearTimeout(toastTimer.current)
+    toastTimer.current = setTimeout(() => setToast(''), 3200)
+  }
+
+  function clearFilters() {
+    setSearch('')
+    setDebouncedSearch('')
+    setView('all')
+    setStatus('')
+    setPriority('')
+    setPage(1)
+  }
+
+  function openCreateDialog() {
+    setEditingTask(null)
+    setDialogOpen(true)
+  }
+
+  async function saveTask(form: TaskForm) {
+    if (saving) return
+    setSaving(true)
+    try {
+      const editing = editingTask !== null
+      const response = await fetch(
+        editing ? `/api/tasks/${editingTask.id}` : '/api/tasks',
+        {
+          method: editing ? 'PATCH' : 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: form.title,
+            description: form.description.trim() || null,
+            status: form.status,
+            priority: form.priority,
+            dueAt: form.dueAt ? new Date(form.dueAt).toISOString() : null,
+          }),
+        },
+      )
+      if (!response.ok) {
+        throw new Error(await readApiError(response, 'Không thể lưu công việc.'))
+      }
+      setDialogOpen(false)
+      setEditingTask(null)
+      setReloadKey((value) => value + 1)
+      showToast(editing ? 'Đã cập nhật công việc.' : 'Đã tạo công việc mới.')
+    } catch (error) {
+      throw new Error(getErrorMessage(error, 'Không thể lưu công việc.'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function toggleComplete(task: Task) {
+    const nextStatus: TaskStatus = task.status === 'done' ? 'todo' : 'done'
+    try {
+      const response = await fetch(`/api/tasks/${task.id}`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      })
+      if (!response.ok) {
+        throw new Error(await readApiError(response, 'Không thể cập nhật trạng thái.'))
+      }
+      setReloadKey((value) => value + 1)
+      showToast(nextStatus === 'done' ? 'Đã hoàn thành công việc.' : 'Đã mở lại công việc.')
+    } catch (error) {
+      showToast(getErrorMessage(error, 'Không thể cập nhật công việc.'))
+    }
+  }
+
+  async function archiveTask() {
+    if (!archivingTask || archiveBusy) return
+    setArchiveBusy(true)
+    try {
+      const response = await fetch(`/api/tasks/${archivingTask.id}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      })
+      if (!response.ok) {
+        throw new Error(await readApiError(response, 'Không thể lưu trữ công việc.'))
+      }
+      setArchivingTask(null)
+      setReloadKey((value) => value + 1)
+      showToast('Đã lưu trữ công việc.')
+    } catch (error) {
+      showToast(getErrorMessage(error, 'Không thể lưu trữ công việc.'))
+    } finally {
+      setArchiveBusy(false)
+    }
+  }
+
+  const visibleCount = useMemo(
+    () => `${tasks.length} / ${total} công việc`,
+    [tasks.length, total],
+  )
+
+  const navItems = [
+    { label: 'Dashboard', icon: 'grid' as const },
+    { label: 'Công việc của tôi', icon: 'check' as const, active: true },
+    { label: 'Nhóm', icon: 'users' as const },
+    { label: 'Dự án', icon: 'folder' as const },
+    { label: 'Thông báo', icon: 'bell' as const },
+    { label: 'Cài đặt', icon: 'settings' as const },
+  ]
+
+  return (
+    <div className="tasks-app">
+      {mobileNavOpen && (
+        <button
+          className="mobile-nav-backdrop"
+          aria-label="Đóng menu điều hướng"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+      <aside className={`tasks-sidebar${mobileNavOpen ? ' tasks-sidebar--open' : ''}`}>
+        <a className="tasks-brand" href="/" aria-label="TaskFlow">
+          <span className="tasks-brand-mark">T</span>
+          <span>TaskFlow</span>
+        </a>
+        <p className="sidebar-caption">KHÔNG GIAN CỦA BẠN</p>
+        <nav className="sidebar-nav" aria-label="Điều hướng chính">
+          {navItems.map((item) => (
+            <button
+              key={item.label}
+              className={`sidebar-link${item.active ? ' sidebar-link--active' : ''}`}
+              type="button"
+              disabled={!item.active}
+              aria-current={item.active ? 'page' : undefined}
+              title={item.active ? undefined : 'Tính năng chưa khả dụng'}
+            >
+              <Icon name={item.icon} size={19} />
+              <span>{item.label}</span>
+              {!item.active && <span className="coming-soon">Sắp có</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-user">
+          <div className="user-avatar" aria-hidden="true">
+            {user.displayName.trim().slice(0, 1).toLocaleUpperCase('vi-VN')}
+          </div>
+          <div className="sidebar-user-info">
+            <strong>{user.displayName}</strong>
+            <span>{user.email}</span>
+          </div>
+          <button
+            type="button"
+            className="logout-button"
+            onClick={onLogout}
+            disabled={logoutBusy}
+            aria-label="Đăng xuất"
+            title="Đăng xuất"
+          >
+            <span aria-hidden="true">↗</span>
+          </button>
+        </div>
+      </aside>
+
+      <main className="tasks-main">
+        <header className="tasks-topbar">
+          <button
+            className="icon-button mobile-menu-button"
+            type="button"
+            aria-label="Mở menu điều hướng"
+            onClick={() => setMobileNavOpen(true)}
+          >
+            <Icon name="menu" />
+          </button>
+          <div className="breadcrumbs"><span>Không gian cá nhân</span><span>/</span><strong>Công việc của tôi</strong></div>
+          <div className="topbar-actions">
+            <span className="topbar-greeting">Xin chào, {user.displayName}</span>
+            <div className="topbar-avatar" aria-hidden="true">
+              {user.displayName.trim().slice(0, 1).toLocaleUpperCase('vi-VN')}
+            </div>
+          </div>
+        </header>
+
+        <div className="tasks-content">
+          <section className="page-heading">
+            <div>
+              <p className="section-eyebrow">CÁ NHÂN</p>
+              <h1>Công việc của tôi</h1>
+              <p className="page-description">Theo dõi và quản lý những việc bạn cần hoàn thành.</p>
+            </div>
+            <button className="button button--primary create-button" type="button" onClick={openCreateDialog}>
+              <Icon name="plus" size={18} />
+              <span>Tạo công việc</span>
+            </button>
+          </section>
+
+          <section className="task-stats" aria-label="Thống kê công việc">
+            <div className="stat-item">
+              <span className="stat-marker stat-marker--total" />
+              <div><span>Tổng công việc</span><strong>{stats.total}</strong></div>
+            </div>
+            <div className="stat-item">
+              <span className="stat-marker stat-marker--todo" />
+              <div><span>Chưa bắt đầu</span><strong>{stats.todo}</strong></div>
+            </div>
+            <div className="stat-item">
+              <span className="stat-marker stat-marker--progress" />
+              <div><span>Đang thực hiện</span><strong>{stats.in_progress}</strong></div>
+            </div>
+            <div className="stat-item">
+              <span className="stat-marker stat-marker--done" />
+              <div><span>Đã hoàn thành</span><strong>{stats.done}</strong></div>
+            </div>
+          </section>
+
+          <section className="task-panel" aria-label="Danh sách công việc">
+            <div className="task-toolbar">
+              <div className="view-tabs" role="group" aria-label="Lọc công việc">
+                {viewOptions.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={view === option.value}
+                    className={`view-tab${view === option.value ? ' view-tab--active' : ''}`}
+                    onClick={() => {
+                      setView(option.value)
+                      setPage(1)
+                    }}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              <label className="search-field">
+                <Icon name="search" size={17} />
+                <span className="visually-hidden">Tìm công việc</span>
+                <input
+                  type="search"
+                  placeholder="Tìm công việc..."
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                />
+                {search && (
+                  <button
+                    type="button"
+                    className="search-clear"
+                    aria-label="Xóa nội dung tìm kiếm"
+                    onClick={() => setSearch('')}
+                  >
+                    <Icon name="close" size={15} />
+                  </button>
+                )}
+              </label>
+            </div>
+            <div className="filter-toolbar">
+              <div className="filter-controls">
+                <label>
+                  <span className="visually-hidden">Lọc theo trạng thái</span>
+                  <select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1) }}>
+                    <option value="">Mọi trạng thái</option>
+                    {Object.entries(statusLabels).map(([value, label]) => (
+                      <option key={value} value={value}>{label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span className="visually-hidden">Lọc theo mức ưu tiên</span>
+                  <select value={priority} onChange={(event) => { setPriority(event.target.value); setPage(1) }}>
+                    <option value="">Mọi mức ưu tiên</option>
+                    {Object.entries(priorityLabels).map(([value, label]) => (
+                      <option key={value} value={value}>{label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span className="visually-hidden">Sắp xếp công việc</span>
+                  <select value={sort} onChange={(event) => { setSort(event.target.value as TaskSort); setPage(1) }}>
+                    <option value="due">Hạn hoàn thành</option>
+                    <option value="priority">Mức ưu tiên</option>
+                    <option value="created">Mới tạo</option>
+                  </select>
+                </label>
+              </div>
+              <span className="result-count">{visibleCount}</span>
+            </div>
+
+            {loadError ? (
+              <div className="state-panel error-state" role="alert">
+                <span className="state-icon state-icon--error">!</span>
+                <h2>Chưa thể tải công việc</h2>
+                <p>{loadError}</p>
+                <button className="button button--secondary" type="button" onClick={() => setReloadKey((value) => value + 1)}>
+                  Thử lại
+                </button>
+              </div>
+            ) : loading ? (
+              <div className="task-skeletons" role="status" aria-label="Đang tải công việc">
+                {Array.from({ length: 5 }, (_, index) => (
+                  <div className="task-skeleton" key={index}>
+                    <span /><div><i /><i /></div><i /><i />
+                  </div>
+                ))}
+              </div>
+            ) : tasks.length === 0 ? (
+              <div className="state-panel">
+                <span className="state-icon"><Icon name="check" size={24} /></span>
+                <h2>
+                  {debouncedSearch || status || priority || view !== 'all'
+                    ? 'Không tìm thấy công việc'
+                    : 'Bắt đầu với công việc đầu tiên'}
+                </h2>
+                <p>
+                  {debouncedSearch || status || priority || view !== 'all'
+                    ? 'Thử thay đổi từ khóa hoặc bộ lọc để xem thêm kết quả.'
+                    : 'Ghi lại việc cần làm để sắp xếp ngày của bạn rõ ràng hơn.'}
+                </p>
+                {debouncedSearch || status || priority || view !== 'all' ? (
+                  <button className="button button--secondary" type="button" onClick={clearFilters}>Xóa bộ lọc</button>
+                ) : (
+                  <button className="button button--primary" type="button" onClick={openCreateDialog}>
+                    <Icon name="plus" size={17} /> Tạo công việc đầu tiên
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="task-list" role="list">
+                  {tasks.map((task) => (
+                    <article className={`task-row${task.status === 'done' ? ' task-row--completed' : ''}`} role="listitem" key={task.id}>
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={task.status === 'done'}
+                        className={`task-check${task.status === 'done' ? ' task-check--checked' : ''}`}
+                        aria-label={task.status === 'done' ? `Mở lại ${task.title}` : `Đánh dấu hoàn thành ${task.title}`}
+                        onClick={() => void toggleComplete(task)}
+                      >
+                        {task.status === 'done' && <Icon name="check" size={14} />}
+                      </button>
+                      <button
+                        type="button"
+                        className="task-title-button"
+                        onClick={() => { setEditingTask(task); setDialogOpen(true) }}
+                      >
+                        <strong>{task.title}</strong>
+                        {task.description && <span>{task.description}</span>}
+                        {task.labels.length > 0 && (
+                          <span className="task-labels">
+                            {task.labels.map((label) => (
+                              <span className="task-label" key={label.id}>
+                                <i style={label.color ? { backgroundColor: label.color } : undefined} />
+                                {label.name}
+                              </span>
+                            ))}
+                          </span>
+                        )}
+                      </button>
+                      <span className={`status-badge status-badge--${task.status}`}>
+                        <i />{statusLabels[task.status]}
+                      </span>
+                      <span className={`priority-badge priority-badge--${task.priority}`}>
+                        <i aria-hidden="true">{task.priority === 'urgent' ? '↑↑' : task.priority === 'high' ? '↑' : task.priority === 'low' ? '↓' : '—'}</i>
+                        {priorityLabels[task.priority]}
+                      </span>
+                      <span className={`task-due${isOverdue(task) ? ' task-due--overdue' : ''}`}>
+                        {task.due_at ? (
+                          <><Icon name="calendar" size={15} />{formatDueDate(task.due_at)}{isOverdue(task) && <b>Quá hạn</b>}</>
+                        ) : <span className="no-due">Chưa đặt hạn</span>}
+                      </span>
+                      <div className="task-menu-wrap">
+                        <details className="task-menu">
+                          <summary aria-label={`Thao tác với ${task.title}`}><Icon name="more" /></summary>
+                          <div className="task-menu-items">
+                            <button type="button" onClick={() => { setEditingTask(task); setDialogOpen(true) }}>Chỉnh sửa</button>
+                            <button type="button" className="task-menu-danger" onClick={() => setArchivingTask(task)}>Lưu trữ</button>
+                          </div>
+                        </details>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+                {pageCount > 1 && (
+                  <div className="pagination">
+                    <span>Trang {page} / {pageCount}</span>
+                    <div>
+                      <button type="button" className="button button--secondary" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Trước</button>
+                      <button type="button" className="button button--secondary" disabled={page >= pageCount} onClick={() => setPage((value) => value + 1)}>Tiếp</button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        </div>
+      </main>
+
+      {dialogOpen && (
+        <TaskDialog
+          task={editingTask}
+          busy={saving}
+          onClose={() => {
+            setDialogOpen(false)
+            setEditingTask(null)
+          }}
+          onSave={saveTask}
+        />
+      )}
+
+      {archivingTask && (
+        <ArchiveConfirmation
+          task={archivingTask}
+          busy={archiveBusy}
+          onCancel={() => setArchivingTask(null)}
+          onConfirm={() => void archiveTask()}
+        />
+      )}
+
+      {toast && <div className="task-toast" role="status" aria-live="polite">{toast}</div>}
+    </div>
+  )
+}
