@@ -20,6 +20,8 @@ interface TaskRow {
   description: string | null
   status: TaskStatus
   priority: TaskPriority
+  start_date: Date | string | null
+  started_at: Date | string | null
   due_at: Date | string | null
   completed_at: Date | string | null
   created_at: Date | string
@@ -33,7 +35,44 @@ interface TaskInput {
   description?: string | null
   status?: TaskStatus
   priority?: TaskPriority
+  startDate?: string | null
   dueAt?: string | null
+}
+
+function isValidDateOnly(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false
+  }
+  const [year, month, day] = value.split('-').map(Number)
+  const date = new Date(0)
+  date.setUTCFullYear(year, month - 1, day)
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  )
+}
+
+function isValidTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 40) {
+    return false
+  }
+  const match =
+    /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|[+-](\d{2}):(\d{2}))?$/.exec(
+      value,
+    )
+  if (!match || !isValidDateOnly(match[1]) || !Number.isFinite(Date.parse(value))) {
+    return false
+  }
+  const [, , hours, minutes, seconds = '0', offsetHours = '0', offsetMinutes = '0'] =
+    match
+  return (
+    Number(hours) < 24 &&
+    Number(minutes) < 60 &&
+    Number(seconds) < 60 &&
+    Number(offsetHours) < 24 &&
+    Number(offsetMinutes) < 60
+  )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -95,12 +134,18 @@ function parseTaskInput(
     input.priority = body.priority as TaskPriority
   }
 
+  if ('startDate' in body) {
+    if (body.startDate !== null && !isValidDateOnly(body.startDate)) {
+      return { message: 'Ngày bắt đầu dự kiến không hợp lệ.' }
+    }
+    input.startDate =
+      typeof body.startDate === 'string' ? body.startDate : null
+  }
+
   if ('dueAt' in body) {
     if (
       body.dueAt !== null &&
-      (typeof body.dueAt !== 'string' ||
-        body.dueAt.length > 40 ||
-        !Number.isFinite(Date.parse(body.dueAt)))
+      !isValidTimestamp(body.dueAt)
     ) {
       return { message: 'Thời hạn không hợp lệ.' }
     }
@@ -152,6 +197,8 @@ const taskSelect = `
     task.description,
     task.status,
     task.priority,
+    task.start_date,
+    task.started_at,
     task.due_at,
     task.completed_at,
     task.created_at,
@@ -387,21 +434,25 @@ export function createTaskRouter(
       const input = parsed.input
       const result = await pool.query<TaskRow>(
         `INSERT INTO tasks (
-           title, description, status, priority, due_at, completed_at,
+           title, description, status, priority, start_date, due_at,
+           started_at, completed_at,
            created_by_user_id, owner_user_id
          )
          VALUES (
-           $1, $2, $3, $4, $5,
+           $1, $2, $3, $4, $5::date, $6,
+           CASE WHEN $3 = 'in_progress' THEN now() ELSE NULL END,
            CASE WHEN $3 = 'done' THEN now() ELSE NULL END,
-           $6, $6
+           $7, $7
          )
-         RETURNING id, title, description, status, priority, due_at,
-           completed_at, created_at, updated_at, '[]'::json AS labels`,
+         RETURNING id, title, description, status, priority, start_date,
+           started_at, due_at, completed_at, created_at, updated_at,
+           '[]'::json AS labels`,
         [
           input.title,
           input.description ?? null,
           input.status ?? 'todo',
           input.priority ?? 'medium',
+          input.startDate ?? null,
           input.dueAt ?? null,
           ownerId,
         ],
@@ -451,6 +502,7 @@ export function createTaskRouter(
         description: 'description',
         status: 'status',
         priority: 'priority',
+        startDate: 'start_date',
         dueAt: 'due_at',
       }
       const values: Array<string | null> = [taskId, ownerId]
@@ -458,10 +510,20 @@ export function createTaskRouter(
         values.push(value as string | null)
         const parameter = `$${values.length}`
         const column = columns[key as keyof TaskInput]
-        return column === 'status'
-          ? `status = ${parameter},
-             completed_at = CASE WHEN ${parameter} = 'done'
-               THEN COALESCE(completed_at, now()) ELSE NULL END`
+        if (column === 'status') {
+          return `status = ${parameter},
+             started_at = CASE
+               WHEN ${parameter} = 'in_progress' AND status <> 'in_progress'
+                 THEN now()
+               ELSE started_at
+             END,
+             completed_at = CASE
+               WHEN ${parameter} = 'done' THEN COALESCE(completed_at, now())
+               ELSE completed_at
+             END`
+        }
+        return column === 'start_date'
+          ? `${column} = ${parameter}::date`
           : `${column} = ${parameter}`
       })
       const result = await pool.query<TaskRow>(
@@ -471,8 +533,8 @@ export function createTaskRouter(
            AND owner_user_id = $2
            AND group_id IS NULL
            AND archived_at IS NULL
-         RETURNING id, title, description, status, priority, due_at,
-           completed_at, created_at, updated_at,
+         RETURNING id, title, description, status, priority, start_date,
+           started_at, due_at, completed_at, created_at, updated_at,
            COALESCE((
              SELECT json_agg(json_build_object(
                'id', label.id, 'name', label.name, 'color', label.color

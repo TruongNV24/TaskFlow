@@ -108,7 +108,10 @@ erDiagram
         text title
         text status
         text priority
+        date start_date
+        timestamptz started_at
         timestamptz due_at
+        timestamptz completed_at
         timestamptz archived_at
     }
     task_assignees {

@@ -24,6 +24,8 @@ interface Task {
   description: string | null
   status: TaskStatus
   priority: TaskPriority
+  start_date: string | null
+  started_at: string | null
   due_at: string | null
   completed_at: string | null
   created_at: string
@@ -51,6 +53,7 @@ interface TaskForm {
   description: string
   status: TaskStatus
   priority: TaskPriority
+  startDate: string
   dueAt: string
 }
 
@@ -59,6 +62,7 @@ const initialForm: TaskForm = {
   description: '',
   status: 'todo',
   priority: 'medium',
+  startDate: '',
   dueAt: '',
 }
 
@@ -120,13 +124,52 @@ function formatDueDate(value: string) {
   }).format(new Date(value))
 }
 
-function isOverdue(task: Task) {
+function formatStartDate(value: string) {
+  const [year, month, day] = value.slice(0, 10).split('-').map(Number)
+  return new Intl.DateTimeFormat('vi-VN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date(year, month - 1, day))
+}
+
+function getLocalDateKey(date: Date) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function isValidDateOnly(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const [year, month, day] = value.split('-').map(Number)
+  const date = new Date(0)
+  date.setUTCFullYear(year, month - 1, day)
   return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  )
+}
+
+function getTemporalLabels(task: Task, now = new Date()) {
+  const today = getLocalDateKey(now)
+  const upcoming = Boolean(task.start_date && task.start_date.slice(0, 10) > today)
+  const overdue =
     task.due_at !== null &&
     task.status !== 'done' &&
     task.status !== 'cancelled' &&
-    new Date(task.due_at).getTime() < Date.now()
-  )
+    new Date(task.due_at).getTime() < now.getTime()
+  const onTime =
+    task.due_at !== null &&
+    !upcoming &&
+    !overdue &&
+    task.status !== 'cancelled' &&
+    (task.status !== 'done' ||
+      (task.completed_at !== null &&
+        new Date(task.completed_at).getTime() <= new Date(task.due_at).getTime()))
+
+  return { upcoming, overdue, onTime }
 }
 
 function Icon({
@@ -188,6 +231,7 @@ function TaskDialog({
           description: task.description ?? '',
           status: task.status,
           priority: task.priority,
+          startDate: task.start_date?.slice(0, 10) ?? '',
           dueAt: localDateTimeValue(task.due_at),
         }
       : initialForm,
@@ -222,6 +266,17 @@ function TaskDialog({
     }
     if (title.length > 200 || form.description.length > 5000) {
       setFormError('Tên tối đa 200 ký tự và mô tả tối đa 5.000 ký tự.')
+      return
+    }
+    if (form.startDate && !isValidDateOnly(form.startDate)) {
+      setFormError('Ngày bắt đầu dự kiến không hợp lệ.')
+      return
+    }
+    if (
+      form.dueAt &&
+      !Number.isFinite(new Date(form.dueAt).getTime())
+    ) {
+      setFormError('Hạn hoàn thành không hợp lệ.')
       return
     }
     setFormError('')
@@ -281,6 +336,26 @@ function TaskDialog({
         />
         <div className="form-grid">
           <div>
+            <label htmlFor="task-start-date">Ngày bắt đầu dự kiến</label>
+            <input
+              id="task-start-date"
+              type="date"
+              value={form.startDate}
+              onChange={(event) => setForm({ ...form, startDate: event.target.value })}
+            />
+          </div>
+          <div>
+            <label htmlFor="task-due">Hạn hoàn thành</label>
+            <input
+              id="task-due"
+              type="datetime-local"
+              value={form.dueAt}
+              onChange={(event) => setForm({ ...form, dueAt: event.target.value })}
+            />
+          </div>
+        </div>
+        <div className="form-grid">
+          <div>
             <label htmlFor="task-status">Trạng thái</label>
             <select
               id="task-status"
@@ -309,13 +384,6 @@ function TaskDialog({
             </select>
           </div>
         </div>
-        <label htmlFor="task-due">Hạn hoàn thành</label>
-        <input
-          id="task-due"
-          type="datetime-local"
-          value={form.dueAt}
-          onChange={(event) => setForm({ ...form, dueAt: event.target.value })}
-        />
         {formError && <p className="field-error" role="alert">{formError}</p>}
         <div className="dialog-actions">
           <button className="button button--secondary" type="button" onClick={close} disabled={busy}>
@@ -428,6 +496,8 @@ export default function MyTasks({
   const [archiveBusy, setArchiveBusy] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
+  const [updatingTaskIds, setUpdatingTaskIds] = useState<string[]>([])
+  const updatingTaskIdsRef = useRef(new Set<string>())
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pageSize = 20
   const pageCount = Math.max(1, Math.ceil(total / pageSize))
@@ -550,6 +620,7 @@ export default function MyTasks({
             description: form.description.trim() || null,
             status: form.status,
             priority: form.priority,
+            startDate: form.startDate || null,
             dueAt: form.dueAt ? new Date(form.dueAt).toISOString() : null,
           }),
         },
@@ -568,8 +639,14 @@ export default function MyTasks({
     }
   }
 
-  async function toggleComplete(task: Task) {
-    const nextStatus: TaskStatus = task.status === 'done' ? 'todo' : 'done'
+  async function changeTaskStatus(
+    task: Task,
+    nextStatus: TaskStatus,
+    successMessage: string,
+  ) {
+    if (updatingTaskIdsRef.current.has(task.id)) return
+    updatingTaskIdsRef.current.add(task.id)
+    setUpdatingTaskIds((current) => [...current, task.id])
     try {
       const response = await fetch(`/api/tasks/${task.id}`, {
         method: 'PATCH',
@@ -581,9 +658,12 @@ export default function MyTasks({
         throw new Error(await readApiError(response, 'Không thể cập nhật trạng thái.'))
       }
       setReloadKey((value) => value + 1)
-      showToast(nextStatus === 'done' ? 'Đã hoàn thành công việc.' : 'Đã mở lại công việc.')
+      showToast(successMessage)
     } catch (error) {
       showToast(getErrorMessage(error, 'Không thể cập nhật công việc.'))
+    } finally {
+      updatingTaskIdsRef.current.delete(task.id)
+      setUpdatingTaskIds((current) => current.filter((id) => id !== task.id))
     }
   }
 
@@ -837,17 +917,37 @@ export default function MyTasks({
             ) : (
               <>
                 <div className="task-list" role="list">
-                  {tasks.map((task) => (
+                  {tasks.map((task) => {
+                    const temporal = getTemporalLabels(task)
+                    return (
                     <article className={`task-row${task.status === 'done' ? ' task-row--completed' : ''}`} role="listitem" key={task.id}>
                       <button
                         type="button"
-                        role="checkbox"
-                        aria-checked={task.status === 'done'}
-                        className={`task-check${task.status === 'done' ? ' task-check--checked' : ''}`}
-                        aria-label={task.status === 'done' ? `Mở lại ${task.title}` : `Đánh dấu hoàn thành ${task.title}`}
-                        onClick={() => void toggleComplete(task)}
+                        className="task-status-action"
+                        disabled={updatingTaskIds.includes(task.id)}
+                        onClick={() => {
+                          const nextStatus =
+                            task.status === 'todo'
+                              ? 'in_progress'
+                              : task.status === 'in_progress'
+                                ? 'done'
+                                : 'todo'
+                          const message =
+                            task.status === 'todo'
+                              ? 'Đã bắt đầu công việc.'
+                              : task.status === 'in_progress'
+                                ? 'Đã hoàn thành công việc.'
+                                : 'Đã mở lại công việc.'
+                          void changeTaskStatus(task, nextStatus, message)
+                        }}
                       >
-                        {task.status === 'done' && <Icon name="check" size={14} />}
+                        {updatingTaskIds.includes(task.id)
+                          ? 'Đang cập nhật…'
+                          : task.status === 'todo'
+                            ? 'Bắt đầu'
+                            : task.status === 'in_progress'
+                              ? 'Hoàn thành'
+                              : 'Mở lại'}
                       </button>
                       <button
                         type="button"
@@ -856,6 +956,18 @@ export default function MyTasks({
                       >
                         <strong>{task.title}</strong>
                         {task.description && <span>{task.description}</span>}
+                        {(task.start_date || task.started_at) && (
+                          <span className="task-timing">
+                            {task.start_date && (
+                              <span>Dự kiến bắt đầu: {formatStartDate(task.start_date)}</span>
+                            )}
+                            {task.started_at && (
+                              <span>
+                                Bắt đầu thực tế: {formatDueDate(task.started_at)}
+                              </span>
+                            )}
+                          </span>
+                        )}
                         {task.labels.length > 0 && (
                           <span className="task-labels">
                             {task.labels.map((label) => (
@@ -867,16 +979,29 @@ export default function MyTasks({
                           </span>
                         )}
                       </button>
-                      <span className={`status-badge status-badge--${task.status}`}>
-                        <i />{statusLabels[task.status]}
+                      <span className="task-state-cell">
+                        <span className={`status-badge status-badge--${task.status}`}>
+                          <i />{statusLabels[task.status]}
+                        </span>
+                        <span className="task-temporal-badges">
+                          {temporal.upcoming && (
+                            <span className="temporal-badge temporal-badge--upcoming">Sắp tới</span>
+                          )}
+                          {temporal.overdue && (
+                            <span className="temporal-badge temporal-badge--overdue">Quá hạn</span>
+                          )}
+                          {temporal.onTime && (
+                            <span className="temporal-badge temporal-badge--on-time">Đúng hạn</span>
+                          )}
+                        </span>
                       </span>
                       <span className={`priority-badge priority-badge--${task.priority}`}>
                         <i aria-hidden="true">{task.priority === 'urgent' ? '↑↑' : task.priority === 'high' ? '↑' : task.priority === 'low' ? '↓' : '—'}</i>
                         {priorityLabels[task.priority]}
                       </span>
-                      <span className={`task-due${isOverdue(task) ? ' task-due--overdue' : ''}`}>
+                      <span className={`task-due${temporal.overdue ? ' task-due--overdue' : ''}`}>
                         {task.due_at ? (
-                          <><Icon name="calendar" size={15} />{formatDueDate(task.due_at)}{isOverdue(task) && <b>Quá hạn</b>}</>
+                          <><Icon name="calendar" size={15} />{formatDueDate(task.due_at)}</>
                         ) : <span className="no-due">Chưa đặt hạn</span>}
                       </span>
                       <div className="task-menu-wrap">
@@ -889,7 +1014,8 @@ export default function MyTasks({
                         </details>
                       </div>
                     </article>
-                  ))}
+                    )
+                  })}
                 </div>
                 {pageCount > 1 && (
                   <div className="pagination">

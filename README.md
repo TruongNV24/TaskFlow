@@ -93,7 +93,7 @@ cd E:\TaskFlow\backend
 npm run migrate
 ```
 
-`node-pg-migrate` records applied migrations in `pgmigrations`; running the command again is safe and applies only pending migrations. The latest migration adds `user_sessions`, a dedicated PostgreSQL session store table with an expiry index. Expired sessions are pruned by the session store every 15 minutes. The initial migration creates users, groups, memberships, group-scoped projects, and personal or group-scoped tasks. Foreign keys use `RESTRICT` to prevent deleting users, groups, memberships, or projects that still have dependent data. Personal tasks have no group/project/assignee; group tasks require a group, and group creators and assignees must be members. The initial migration is intentionally irreversible to protect data. Do not manually edit the database schema.
+`node-pg-migrate` records applied migrations in `pgmigrations`; running the command again is safe and applies only pending migrations. Migration `20261027000800_user_sessions` adds `user_sessions`, a dedicated PostgreSQL session store table with an expiry index; migration `20261030000100_task_start_tracking` adds the planned `start_date` and actual `started_at` fields. Expired sessions are pruned by the session store every 15 minutes. The initial migration creates users, groups, memberships, group-scoped projects, and personal or group-scoped tasks. Foreign keys use `RESTRICT` to prevent deleting users, groups, memberships, or projects that still have dependent data. Personal tasks have no group/project/assignee; group tasks require a group, and group creators and assignees must be members. The initial migration is intentionally irreversible to protect data. Do not manually edit the database schema.
 
 ## Start the backend and frontend
 
@@ -147,17 +147,22 @@ The existing local database initially has no user accounts. Registration and ema
 
 ## Personal task page
 
-After signing in, the home page shows **Công việc của tôi**. It supports creating, editing, completing/reopening, and archiving personal tasks, with server-side search, status/priority filters, due-date views, sorting, pagination, and counts. Personal task queries are scoped to the current session owner and exclude group tasks; the API does not accept a client-supplied owner ID. The today view uses the browser's local timezone. Archiving sets `archived_at` and preserves related task history.
+After signing in, the home page shows **Công việc của tôi**. It supports creating, editing, starting, completing/reopening, and archiving personal tasks, with server-side search, status/priority filters, due-date views, sorting, pagination, and counts. Personal task queries are scoped to the current session owner and exclude group tasks; the API does not accept a client-supplied owner ID. The today view uses the browser's local timezone. Archiving sets `archived_at` and preserves related task history. Planned `start_date` is a date-only value, while `started_at` records the actual start time; `due_at` remains the existing completion deadline. Starting a task records `started_at`, completing records `completed_at`, and reopening preserves the previous completion timestamp.
 
 Authenticated task endpoints:
 
 - `GET /api/tasks` lists personal tasks. Query options: `view` (`all`, `today`, `upcoming`, `overdue`, `completed`), `status`, `priority`, `search`, `sort` (`due`, `priority`, `created`), `page`, and `pageSize` (maximum 50). The today view also requires ISO `dayStart` and `dayEnd` values.
 - `GET /api/tasks/:taskId` reads one personal task.
-- `POST /api/tasks` creates a personal task from `title`, optional `description`, `status`, `priority`, and `dueAt`.
-- `PATCH /api/tasks/:taskId` updates those task fields.
+- `POST /api/tasks` creates a personal task from `title`, optional `description`, `status`, `priority`, `startDate` (`YYYY-MM-DD`), and `dueAt`.
+- `PATCH /api/tasks/:taskId` updates those task fields, including direct status transitions (`todo`, `in_progress`, `done`).
 - `DELETE /api/tasks/:taskId` archives the task rather than physically deleting it.
 
-The endpoints use the existing session authentication and PostgreSQL schema. No migration is needed.
+The endpoints use the existing session authentication and PostgreSQL schema. Apply migrations after updating the code to add `start_date` and `started_at`:
+
+```powershell
+cd E:\TaskFlow\backend
+npm run migrate
+```
 
 ## Create an account and verify email
 

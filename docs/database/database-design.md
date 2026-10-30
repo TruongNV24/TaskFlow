@@ -16,6 +16,9 @@ Hiện trạng được đối chiếu với migration `backend/migrations/20261
 6. `20261027000500_task_organization`
 7. `20261027000600_task_collaboration_and_activity`
 8. `20261027000700_notifications`
+9. `20261027000800_user_sessions`
+
+Sau lần xác minh schema ngày 2026-10-27, repository bổ sung migration `20261030000100_task_start_tracking` để thêm `tasks.start_date` và `tasks.started_at`. Đây là migration mới, không chỉnh sửa migration đã áp dụng; cần chạy migration trên môi trường local trước khi dùng phiên bản API mới.
 
 ### Trạng thái bảng
 
@@ -214,10 +217,12 @@ FK `(project_id,group_id)` tới project và `(group_id,user_id)` tới membersh
 | `description` | `text` | Có | Mô tả |
 | `status` | `text` | Không | Mặc định `todo`; CHECK `todo/in_progress/done/cancelled` |
 | `priority` | `text` | Không | Mặc định `medium`; CHECK `low/medium/high/urgent` |
+| `start_date` | `date` | Có | Ngày bắt đầu dự kiến; được thêm bởi migration `20261030000100_task_start_tracking` |
+| `started_at` | `timestamptz` | Có | Thời điểm bắt đầu thực tế; API ghi nhận khi chuyển sang `in_progress` |
 | `created_by_user_id` | `uuid` | Không | FK `users.id` |
 | `assignee_user_id` | `uuid` | Có | Một assignee hiện tại |
 | `project_id`, `group_id` | `uuid` | Có | Scope/project hiện tại |
-| `due_at`, `completed_at` | `timestamptz` | Có | Thời hạn/hoàn tất |
+| `due_at`, `completed_at` | `timestamptz` | Có | Hạn hoàn thành/thời điểm hoàn tất đầu tiên đã ghi; mở lại không xóa dấu thời gian hoàn thành |
 | `created_at`, `updated_at` | `timestamptz` | Không | Mặc định `now()` |
 
 **Constraint/index hiện có:** `tasks_scope_check`; FK creator `users`, group, `(project_id,group_id)` tới project, `(group_id,created_by_user_id)` và `(group_id,assignee_user_id)` tới membership; tất cả `RESTRICT`. CHECK status/priority. Index partial `tasks_personal_owner_created_idx`, `tasks_group_status_idx`, `tasks_project_status_idx`, `tasks_assignee_status_idx`, `tasks_due_at_idx`.
