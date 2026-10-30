@@ -162,6 +162,10 @@ function getSingleQueryValue(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
+function hasSingleQueryValue(value: unknown): boolean {
+  return typeof value === 'string'
+}
+
 function isValidDateBoundary(value: string | undefined): value is string {
   return Boolean(
     value &&
@@ -237,6 +241,28 @@ export function createTaskRouter(
         response.status(401).json({
           error: 'unauthorized',
           message: 'Vui lòng đăng nhập để tiếp tục.',
+        })
+        return
+      }
+
+      const queryEntries = [
+        ['view', request.query.view],
+        ['status', request.query.status],
+        ['priority', request.query.priority],
+        ['search', request.query.search],
+        ['sort', request.query.sort],
+        ['page', request.query.page],
+        ['pageSize', request.query.pageSize],
+        ['dayStart', request.query.dayStart],
+        ['dayEnd', request.query.dayEnd],
+      ] as const
+
+      if (
+        queryEntries.some(([, value]) => value !== undefined && !hasSingleQueryValue(value))
+      ) {
+        response.status(400).json({
+          error: 'invalid_query',
+          message: 'Bộ lọc hoặc phân trang không hợp lệ.',
         })
         return
       }

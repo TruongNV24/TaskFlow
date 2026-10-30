@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import GroupManagement from './GroupManagement.js'
 import './Tasks.css'
 
 interface User {
@@ -495,6 +496,7 @@ export default function MyTasks({
   const [archivingTask, setArchivingTask] = useState<Task | null>(null)
   const [archiveBusy, setArchiveBusy] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [selectedNav, setSelectedNav] = useState<'dashboard' | 'tasks' | 'groups' | 'projects' | 'notifications' | 'settings'>('tasks')
   const [reloadKey, setReloadKey] = useState(0)
   const [updatingTaskIds, setUpdatingTaskIds] = useState<string[]>([])
   const updatingTaskIdsRef = useRef(new Set<string>())
@@ -694,232 +696,176 @@ export default function MyTasks({
   )
 
   const navItems = [
-    { label: 'Dashboard', icon: 'grid' as const },
-    { label: 'Công việc của tôi', icon: 'check' as const, active: true },
-    { label: 'Nhóm', icon: 'users' as const },
-    { label: 'Dự án', icon: 'folder' as const },
-    { label: 'Thông báo', icon: 'bell' as const },
-    { label: 'Cài đặt', icon: 'settings' as const },
+    { key: 'dashboard' as const, label: 'Dashboard', icon: 'grid' as const, active: selectedNav === 'dashboard' },
+    { key: 'tasks' as const, label: 'Công việc của tôi', icon: 'check' as const, active: selectedNav === 'tasks' },
+    { key: 'groups' as const, label: 'Nhóm', icon: 'users' as const, active: selectedNav === 'groups' },
+    { key: 'projects' as const, label: 'Dự án', icon: 'folder' as const, active: selectedNav === 'projects' },
+    { key: 'notifications' as const, label: 'Thông báo', icon: 'bell' as const, active: selectedNav === 'notifications' },
+    { key: 'settings' as const, label: 'Cài đặt', icon: 'settings' as const, active: selectedNav === 'settings' },
   ]
 
-  return (
-    <div className="tasks-app">
-      {mobileNavOpen && (
+  const renderTasksPage = () => (
+    <main className="tasks-main">
+      <header className="tasks-topbar">
         <button
-          className="mobile-nav-backdrop"
-          aria-label="Đóng menu điều hướng"
-          onClick={() => setMobileNavOpen(false)}
-        />
-      )}
-      <aside className={`tasks-sidebar${mobileNavOpen ? ' tasks-sidebar--open' : ''}`}>
-        <a className="tasks-brand" href="/" aria-label="TaskFlow">
-          <span className="tasks-brand-mark">T</span>
-          <span>TaskFlow</span>
-        </a>
-        <p className="sidebar-caption">KHÔNG GIAN CỦA BẠN</p>
-        <nav className="sidebar-nav" aria-label="Điều hướng chính">
-          {navItems.map((item) => (
-            <button
-              key={item.label}
-              className={`sidebar-link${item.active ? ' sidebar-link--active' : ''}`}
-              type="button"
-              disabled={!item.active}
-              aria-current={item.active ? 'page' : undefined}
-              title={item.active ? undefined : 'Tính năng chưa khả dụng'}
-            >
-              <Icon name={item.icon} size={19} />
-              <span>{item.label}</span>
-              {!item.active && <span className="coming-soon">Sắp có</span>}
-            </button>
-          ))}
-        </nav>
-        <div className="sidebar-user">
-          <div className="user-avatar" aria-hidden="true">
+          className="icon-button mobile-menu-button"
+          type="button"
+          aria-label="Mở menu điều hướng"
+          onClick={() => setMobileNavOpen(true)}
+        >
+          <Icon name="menu" />
+        </button>
+        <div className="breadcrumbs">
+          <span>Không gian cá nhân</span>
+          <span>/</span>
+          <strong>Công việc của tôi</strong>
+        </div>
+        <div className="topbar-actions">
+          <span className="topbar-greeting">Xin chào, {user.displayName}</span>
+          <div className="topbar-avatar" aria-hidden="true">
             {user.displayName.trim().slice(0, 1).toLocaleUpperCase('vi-VN')}
           </div>
-          <div className="sidebar-user-info">
-            <strong>{user.displayName}</strong>
-            <span>{user.email}</span>
+        </div>
+      </header>
+
+      <div className="tasks-content">
+        <div className="page-heading">
+          <div>
+            <p className="section-eyebrow">CÁ NHÂN</p>
+            <h1>Công việc của tôi</h1>
+            <p className="page-description">Theo dõi và quản lý những việc bạn cần hoàn thành.</p>
           </div>
-          <button
-            type="button"
-            className="logout-button"
-            onClick={onLogout}
-            disabled={logoutBusy}
-            aria-label="Đăng xuất"
-            title="Đăng xuất"
-          >
-            <span aria-hidden="true">↗</span>
+          <button className="button button--primary" type="button" onClick={openCreateDialog}>
+            <Icon name="plus" size={17} /> Tạo công việc
           </button>
         </div>
-      </aside>
 
-      <main className="tasks-main">
-        <header className="tasks-topbar">
-          <button
-            className="icon-button mobile-menu-button"
-            type="button"
-            aria-label="Mở menu điều hướng"
-            onClick={() => setMobileNavOpen(true)}
-          >
-            <Icon name="menu" />
-          </button>
-          <div className="breadcrumbs"><span>Không gian cá nhân</span><span>/</span><strong>Công việc của tôi</strong></div>
-          <div className="topbar-actions">
-            <span className="topbar-greeting">Xin chào, {user.displayName}</span>
-            <div className="topbar-avatar" aria-hidden="true">
-              {user.displayName.trim().slice(0, 1).toLocaleUpperCase('vi-VN')}
-            </div>
+        <section className="task-stats" aria-label="Thống kê công việc">
+          <div className="stat-item">
+            <span className="stat-marker stat-marker--total" />
+            <div><span>Tổng công việc</span><strong>{stats.total}</strong></div>
           </div>
-        </header>
+          <div className="stat-item">
+            <span className="stat-marker stat-marker--todo" />
+            <div><span>Chưa bắt đầu</span><strong>{stats.todo}</strong></div>
+          </div>
+          <div className="stat-item">
+            <span className="stat-marker stat-marker--progress" />
+            <div><span>Đang thực hiện</span><strong>{stats.in_progress}</strong></div>
+          </div>
+          <div className="stat-item">
+            <span className="stat-marker stat-marker--done" />
+            <div><span>Đã hoàn thành</span><strong>{stats.done}</strong></div>
+          </div>
+        </section>
 
-        <div className="tasks-content">
-          <section className="page-heading">
-            <div>
-              <p className="section-eyebrow">CÁ NHÂN</p>
-              <h1>Công việc của tôi</h1>
-              <p className="page-description">Theo dõi và quản lý những việc bạn cần hoàn thành.</p>
+        <section className="task-panel" aria-label="Danh sách công việc">
+          <div className="task-toolbar">
+            <div className="view-tabs" role="group" aria-label="Lọc công việc">
+              {viewOptions.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={view === option.value}
+                  className={`view-tab${view === option.value ? ' view-tab--active' : ''}`}
+                  onClick={() => {
+                    setView(option.value)
+                    setPage(1)
+                  }}
+                >
+                  {option.label}
+                </button>
+              ))}
             </div>
-            <button className="button button--primary create-button" type="button" onClick={openCreateDialog}>
-              <Icon name="plus" size={18} />
-              <span>Tạo công việc</span>
-            </button>
-          </section>
-
-          <section className="task-stats" aria-label="Thống kê công việc">
-            <div className="stat-item">
-              <span className="stat-marker stat-marker--total" />
-              <div><span>Tổng công việc</span><strong>{stats.total}</strong></div>
-            </div>
-            <div className="stat-item">
-              <span className="stat-marker stat-marker--todo" />
-              <div><span>Chưa bắt đầu</span><strong>{stats.todo}</strong></div>
-            </div>
-            <div className="stat-item">
-              <span className="stat-marker stat-marker--progress" />
-              <div><span>Đang thực hiện</span><strong>{stats.in_progress}</strong></div>
-            </div>
-            <div className="stat-item">
-              <span className="stat-marker stat-marker--done" />
-              <div><span>Đã hoàn thành</span><strong>{stats.done}</strong></div>
-            </div>
-          </section>
-
-          <section className="task-panel" aria-label="Danh sách công việc">
-            <div className="task-toolbar">
-              <div className="view-tabs" role="group" aria-label="Lọc công việc">
-                {viewOptions.map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
-                    aria-pressed={view === option.value}
-                    className={`view-tab${view === option.value ? ' view-tab--active' : ''}`}
-                    onClick={() => {
-                      setView(option.value)
-                      setPage(1)
-                    }}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
-              <label className="search-field">
-                <Icon name="search" size={17} />
-                <span className="visually-hidden">Tìm công việc</span>
-                <input
-                  type="search"
-                  placeholder="Tìm công việc..."
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                />
-                {search && (
-                  <button
-                    type="button"
-                    className="search-clear"
-                    aria-label="Xóa nội dung tìm kiếm"
-                    onClick={() => setSearch('')}
-                  >
-                    <Icon name="close" size={15} />
-                  </button>
-                )}
+            <label className="search-field">
+              <Icon name="search" size={17} />
+              <span className="visually-hidden">Tìm công việc</span>
+              <input
+                type="search"
+                placeholder="Tìm công việc..."
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+              {search && (
+                <button
+                  type="button"
+                  className="search-clear"
+                  aria-label="Xóa nội dung tìm kiếm"
+                  onClick={() => setSearch('')}
+                >
+                  <Icon name="close" size={15} />
+                </button>
+              )}
+            </label>
+          </div>
+          <div className="filter-toolbar">
+            <div className="filter-controls">
+              <label>
+                <span className="visually-hidden">Lọc theo trạng thái</span>
+                <select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1) }}>
+                  <option value="">Mọi trạng thái</option>
+                  {Object.entries(statusLabels).map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span className="visually-hidden">Lọc theo mức ưu tiên</span>
+                <select value={priority} onChange={(event) => { setPriority(event.target.value); setPage(1) }}>
+                  <option value="">Mọi mức ưu tiên</option>
+                  {Object.entries(priorityLabels).map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span className="visually-hidden">Sắp xếp công việc</span>
+                <select value={sort} onChange={(event) => { setSort(event.target.value as TaskSort); setPage(1) }}>
+                  <option value="due">Hạn hoàn thành</option>
+                  <option value="priority">Mức ưu tiên</option>
+                  <option value="created">Mới tạo</option>
+                </select>
               </label>
             </div>
-            <div className="filter-toolbar">
-              <div className="filter-controls">
-                <label>
-                  <span className="visually-hidden">Lọc theo trạng thái</span>
-                  <select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1) }}>
-                    <option value="">Mọi trạng thái</option>
-                    {Object.entries(statusLabels).map(([value, label]) => (
-                      <option key={value} value={value}>{label}</option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  <span className="visually-hidden">Lọc theo mức ưu tiên</span>
-                  <select value={priority} onChange={(event) => { setPriority(event.target.value); setPage(1) }}>
-                    <option value="">Mọi mức ưu tiên</option>
-                    {Object.entries(priorityLabels).map(([value, label]) => (
-                      <option key={value} value={value}>{label}</option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  <span className="visually-hidden">Sắp xếp công việc</span>
-                  <select value={sort} onChange={(event) => { setSort(event.target.value as TaskSort); setPage(1) }}>
-                    <option value="due">Hạn hoàn thành</option>
-                    <option value="priority">Mức ưu tiên</option>
-                    <option value="created">Mới tạo</option>
-                  </select>
-                </label>
-              </div>
-              <span className="result-count">{visibleCount}</span>
-            </div>
+            <span className="result-count">{visibleCount}</span>
+          </div>
 
-            {loadError ? (
-              <div className="state-panel error-state" role="alert">
-                <span className="state-icon state-icon--error">!</span>
-                <h2>Chưa thể tải công việc</h2>
-                <p>{loadError}</p>
-                <button className="button button--secondary" type="button" onClick={() => setReloadKey((value) => value + 1)}>
-                  Thử lại
+          {loadError ? (
+            <div className="task-empty-state" role="alert">
+              <h2>Không thể tải dữ liệu</h2>
+              <p>{loadError}</p>
+              <button type="button" className="button button--secondary" onClick={() => setReloadKey((value) => value + 1)}>Thử lại</button>
+            </div>
+          ) : loading ? (
+            <div className="task-empty-state">
+              <h2>Đang tải công việc…</h2>
+            </div>
+          ) : tasks.length === 0 ? (
+            <div className="task-empty-state">
+              <h2>
+                {debouncedSearch || status || priority || view !== 'all'
+                  ? 'Không tìm thấy công việc'
+                  : 'Bắt đầu với công việc đầu tiên'}
+              </h2>
+              <p>
+                {debouncedSearch || status || priority || view !== 'all'
+                  ? 'Thử thay đổi từ khóa hoặc bộ lọc để xem thêm kết quả.'
+                  : 'Ghi lại việc cần làm để sắp xếp ngày của bạn rõ ràng hơn.'}
+              </p>
+              {debouncedSearch || status || priority || view !== 'all' ? (
+                <button className="button button--secondary" type="button" onClick={clearFilters}>Xóa bộ lọc</button>
+              ) : (
+                <button className="button button--primary" type="button" onClick={openCreateDialog}>
+                  <Icon name="plus" size={17} /> Tạo công việc đầu tiên
                 </button>
-              </div>
-            ) : loading ? (
-              <div className="task-skeletons" role="status" aria-label="Đang tải công việc">
-                {Array.from({ length: 5 }, (_, index) => (
-                  <div className="task-skeleton" key={index}>
-                    <span /><div><i /><i /></div><i /><i />
-                  </div>
-                ))}
-              </div>
-            ) : tasks.length === 0 ? (
-              <div className="state-panel">
-                <span className="state-icon"><Icon name="check" size={24} /></span>
-                <h2>
-                  {debouncedSearch || status || priority || view !== 'all'
-                    ? 'Không tìm thấy công việc'
-                    : 'Bắt đầu với công việc đầu tiên'}
-                </h2>
-                <p>
-                  {debouncedSearch || status || priority || view !== 'all'
-                    ? 'Thử thay đổi từ khóa hoặc bộ lọc để xem thêm kết quả.'
-                    : 'Ghi lại việc cần làm để sắp xếp ngày của bạn rõ ràng hơn.'}
-                </p>
-                {debouncedSearch || status || priority || view !== 'all' ? (
-                  <button className="button button--secondary" type="button" onClick={clearFilters}>Xóa bộ lọc</button>
-                ) : (
-                  <button className="button button--primary" type="button" onClick={openCreateDialog}>
-                    <Icon name="plus" size={17} /> Tạo công việc đầu tiên
-                  </button>
-                )}
-              </div>
-            ) : (
-              <>
-                <div className="task-list" role="list">
-                  {tasks.map((task) => {
-                    const temporal = getTemporalLabels(task)
-                    return (
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="task-list" role="list">
+                {tasks.map((task) => {
+                  const temporal = getTemporalLabels(task)
+                  return (
                     <article className={`task-row${task.status === 'done' ? ' task-row--completed' : ''}`} role="listitem" key={task.id}>
                       <button
                         type="button"
@@ -1014,23 +960,22 @@ export default function MyTasks({
                         </details>
                       </div>
                     </article>
-                    )
-                  })}
-                </div>
-                {pageCount > 1 && (
-                  <div className="pagination">
-                    <span>Trang {page} / {pageCount}</span>
-                    <div>
-                      <button type="button" className="button button--secondary" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Trước</button>
-                      <button type="button" className="button button--secondary" disabled={page >= pageCount} onClick={() => setPage((value) => value + 1)}>Tiếp</button>
-                    </div>
+                  )
+                })}
+              </div>
+              {pageCount > 1 && (
+                <div className="pagination">
+                  <span>Trang {page} / {pageCount}</span>
+                  <div>
+                    <button type="button" className="button button--secondary" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Trước</button>
+                    <button type="button" className="button button--secondary" disabled={page >= pageCount} onClick={() => setPage((value) => value + 1)}>Tiếp</button>
                   </div>
-                )}
-              </>
-            )}
-          </section>
-        </div>
-      </main>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      </div>
 
       {dialogOpen && (
         <TaskDialog
@@ -1054,6 +999,72 @@ export default function MyTasks({
       )}
 
       {toast && <div className="task-toast" role="status" aria-live="polite">{toast}</div>}
+    </main>
+  )
+
+  return (
+    <div className="tasks-app">
+      {mobileNavOpen && (
+        <button
+          className="mobile-nav-backdrop"
+          aria-label="Đóng menu điều hướng"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+      <aside className={`tasks-sidebar${mobileNavOpen ? ' tasks-sidebar--open' : ''}`}>
+        <a className="tasks-brand" href="/" aria-label="TaskFlow">
+          <span className="tasks-brand-mark">T</span>
+          <span>TaskFlow</span>
+        </a>
+        <p className="sidebar-caption">KHÔNG GIAN CỦA BẠN</p>
+        <nav className="sidebar-nav" aria-label="Điều hướng chính">
+          {navItems.map((item) => (
+            <button
+              key={item.key}
+              className={`sidebar-link${item.active ? ' sidebar-link--active' : ''}`}
+              type="button"
+              disabled={['dashboard', 'projects', 'notifications', 'settings'].includes(item.key) && !item.active}
+              aria-current={item.active ? 'page' : undefined}
+              title={item.active ? undefined : 'Tính năng chưa khả dụng'}
+              onClick={() => {
+                if (item.key === 'tasks' || item.key === 'groups') {
+                  setSelectedNav(item.key)
+                  setMobileNavOpen(false)
+                }
+              }}
+            >
+              <Icon name={item.icon} size={19} />
+              <span>{item.label}</span>
+              {!item.active && !['tasks', 'groups'].includes(item.key) && <span className="coming-soon">Sắp có</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-user">
+          <div className="user-avatar" aria-hidden="true">
+            {user.displayName.trim().slice(0, 1).toLocaleUpperCase('vi-VN')}
+          </div>
+          <div className="sidebar-user-info">
+            <strong>{user.displayName}</strong>
+            <span>{user.email}</span>
+          </div>
+          <button
+            type="button"
+            className="logout-button"
+            onClick={onLogout}
+            disabled={logoutBusy}
+            aria-label="Đăng xuất"
+            title="Đăng xuất"
+          >
+            <span aria-hidden="true">↗</span>
+          </button>
+        </div>
+      </aside>
+
+      {selectedNav === 'groups' ? (
+        <GroupManagement user={user} onBackToTasks={() => setSelectedNav('tasks')} />
+      ) : (
+        renderTasksPage()
+      )}
     </div>
   )
 }

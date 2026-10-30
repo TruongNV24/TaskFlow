@@ -8,6 +8,7 @@ import { createAuthRouter } from './auth-routes.js'
 import { createAuthService, type AuthService } from './auth.js'
 import { checkDatabaseReadiness, getDatabasePool } from './database.js'
 import { createVerificationEmailSender } from './email.js'
+import { createGroupRouter } from './group-routes.js'
 import { createTaskRouter } from './task-routes.js'
 
 const sessionCookieName = 'taskflow.sid'
@@ -201,6 +202,10 @@ export function createApp(options: AppOptions = {}) {
   )
 
   if (pool) {
+    app.use(
+      '/api/groups',
+      createGroupRouter(pool, authService, cookieOptions),
+    )
     app.use(
       '/api/tasks',
       createTaskRouter(pool, authService, cookieOptions),
