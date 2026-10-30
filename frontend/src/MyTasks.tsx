@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import GroupManagement from './GroupManagement.js'
+import GroupInvitations from './GroupInvitations.js'
 import './Tasks.css'
 
 interface User {
@@ -496,7 +497,11 @@ export default function MyTasks({
   const [archivingTask, setArchivingTask] = useState<Task | null>(null)
   const [archiveBusy, setArchiveBusy] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
-  const [selectedNav, setSelectedNav] = useState<'dashboard' | 'tasks' | 'groups' | 'projects' | 'notifications' | 'settings'>('tasks')
+  const [selectedNav, setSelectedNav] = useState<'dashboard' | 'tasks' | 'groups' | 'invitations' | 'projects' | 'notifications' | 'settings'>(
+    window.location.pathname === '/invite/group' ? 'invitations' : 'tasks',
+  )
+  const [pendingInviteCount, setPendingInviteCount] = useState(0)
+  const [groupToOpen, setGroupToOpen] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [updatingTaskIds, setUpdatingTaskIds] = useState<string[]>([])
   const updatingTaskIdsRef = useRef(new Set<string>())
@@ -515,6 +520,33 @@ export default function MyTasks({
   const loading = loadedQueryKey !== queryKey
   const loadError =
     loadErrorState?.queryKey === queryKey ? loadErrorState.message : ''
+
+  const updatePendingInviteCount = useCallback((count: number) => {
+    setPendingInviteCount(count)
+  }, [])
+
+  const openInvitedGroup = useCallback((groupId: string) => {
+    setGroupToOpen(groupId)
+    setSelectedNav('groups')
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    void fetch('/api/groups/invitations/received', { credentials: 'include' })
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(await readApiError(response, 'Không thể tải số lời mời đang chờ.'))
+        }
+        const result: { invitations: unknown[] } = await response.json()
+        if (active) setPendingInviteCount(result.invitations.length)
+      })
+      .catch((error: unknown) => {
+        console.error(getErrorMessage(error, 'Không thể tải số lời mời đang chờ.'))
+      })
+    return () => {
+      active = false
+    }
+  }, [])
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -699,6 +731,7 @@ export default function MyTasks({
     { key: 'dashboard' as const, label: 'Dashboard', icon: 'grid' as const, active: selectedNav === 'dashboard' },
     { key: 'tasks' as const, label: 'Công việc của tôi', icon: 'check' as const, active: selectedNav === 'tasks' },
     { key: 'groups' as const, label: 'Nhóm', icon: 'users' as const, active: selectedNav === 'groups' },
+    { key: 'invitations' as const, label: 'Lời mời', icon: 'bell' as const, active: selectedNav === 'invitations' },
     { key: 'projects' as const, label: 'Dự án', icon: 'folder' as const, active: selectedNav === 'projects' },
     { key: 'notifications' as const, label: 'Thông báo', icon: 'bell' as const, active: selectedNav === 'notifications' },
     { key: 'settings' as const, label: 'Cài đặt', icon: 'settings' as const, active: selectedNav === 'settings' },
@@ -1027,15 +1060,19 @@ export default function MyTasks({
               aria-current={item.active ? 'page' : undefined}
               title={item.active ? undefined : 'Tính năng chưa khả dụng'}
               onClick={() => {
-                if (item.key === 'tasks' || item.key === 'groups') {
+                if (item.key === 'tasks' || item.key === 'groups' || item.key === 'invitations') {
                   setSelectedNav(item.key)
+                  if (item.key === 'groups') setGroupToOpen(null)
                   setMobileNavOpen(false)
                 }
               }}
             >
               <Icon name={item.icon} size={19} />
               <span>{item.label}</span>
-              {!item.active && !['tasks', 'groups'].includes(item.key) && <span className="coming-soon">Sắp có</span>}
+              {item.key === 'invitations' && pendingInviteCount > 0 && (
+                <span className="invitation-count" aria-label={`${pendingInviteCount} lời mời đang chờ`}>{pendingInviteCount}</span>
+              )}
+              {!item.active && !['tasks', 'groups', 'invitations'].includes(item.key) && <span className="coming-soon">Sắp có</span>}
             </button>
           ))}
         </nav>
@@ -1061,7 +1098,13 @@ export default function MyTasks({
       </aside>
 
       {selectedNav === 'groups' ? (
-        <GroupManagement user={user} onBackToTasks={() => setSelectedNav('tasks')} />
+        <GroupManagement user={user} initialGroupId={groupToOpen} onBackToTasks={() => setSelectedNav('tasks')} />
+      ) : selectedNav === 'invitations' ? (
+        <GroupInvitations
+          email={user.email}
+          onCountChange={updatePendingInviteCount}
+          onOpenGroup={openInvitedGroup}
+        />
       ) : (
         renderTasksPage()
       )}

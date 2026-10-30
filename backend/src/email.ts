@@ -3,7 +3,7 @@ import type { VerificationEmailSender } from './auth.js'
 
 export class EmailDeliveryError extends Error {
   constructor() {
-    super('Verification email could not be delivered.')
+    super('Email could not be delivered.')
     this.name = 'EmailDeliveryError'
   }
 }
@@ -11,6 +11,15 @@ export class EmailDeliveryError extends Error {
 export interface ConfiguredEmailSender {
   configured: boolean
   sender: VerificationEmailSender
+  invitationSender: {
+    send(
+      email: string,
+      groupName: string,
+      inviterName: string,
+      role: 'admin' | 'member',
+      invitationUrl: string,
+    ): Promise<void>
+  }
 }
 
 export function createVerificationEmailSender(
@@ -32,6 +41,11 @@ export function createVerificationEmailSender(
     return {
       configured: false,
       sender: {
+        async send() {
+          throw new Error('Email delivery is not configured.')
+        },
+      },
+      invitationSender: {
         async send() {
           throw new Error('Email delivery is not configured.')
         },
@@ -83,6 +97,21 @@ export function createVerificationEmailSender(
           })
         } catch {
           console.error('Verification email delivery failed.')
+          throw new EmailDeliveryError()
+        }
+      },
+    },
+    invitationSender: {
+      async send(email, groupName, inviterName, role, invitationUrl) {
+        try {
+          await transport.sendMail({
+            from: environment.MAIL_FROM,
+            to: email,
+            subject: `Lời mời tham gia nhóm ${groupName} trên TaskFlow`,
+            text: `Xin chào,\n\n${inviterName} đã mời bạn tham gia nhóm "${groupName}" với vai trò ${role === 'admin' ? 'Quản trị viên' : 'Thành viên'}.\n\nĐăng nhập TaskFlow bằng email này để xem và chấp nhận lời mời:\n\n${invitationUrl}\n\nLiên kết có hiệu lực trong 7 ngày.`,
+          })
+        } catch {
+          console.error('Group invitation email delivery failed.')
           throw new EmailDeliveryError()
         }
       },

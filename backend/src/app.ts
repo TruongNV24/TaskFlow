@@ -204,7 +204,11 @@ export function createApp(options: AppOptions = {}) {
   if (pool) {
     app.use(
       '/api/groups',
-      createGroupRouter(pool, authService, cookieOptions),
+      createGroupRouter(pool, authService, cookieOptions, {
+        frontendOrigin,
+        emailConfigured: email.configured,
+        sendInvitationEmail: email.invitationSender.send,
+      }),
     )
     app.use(
       '/api/tasks',

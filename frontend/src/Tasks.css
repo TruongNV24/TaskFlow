@@ -1128,6 +1128,11 @@
 .group-create-card textarea,
 .group-editor-card input,
 .group-editor-card textarea,
+.group-form input,
+.group-form textarea,
+.group-form select,
+.project-member-add select,
+.task-assignee-row select,
 .invite-form input,
 .invite-form select,
 .group-table select {
@@ -1211,6 +1216,448 @@
 .group-create-card .dialog-actions {
   grid-column: 1 / -1;
   padding-top: 4px;
+}
+
+.group-form {
+  display: grid;
+  grid-template-columns: minmax(150px, 190px) minmax(0, 1fr);
+  align-items: start;
+  gap: 12px 16px;
+}
+
+.group-form > label {
+  padding-top: 10px;
+  color: #526057;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.group-form input,
+.group-form textarea,
+.group-form select {
+  width: 100%;
+}
+
+.group-form textarea {
+  min-height: 76px;
+  padding: 9px 10px;
+  resize: vertical;
+}
+
+.group-form .dialog-actions,
+.group-form .field-error,
+.group-form .assignee-picker,
+.group-form .form-section-label,
+.group-form .empty-state-copy {
+  grid-column: 1 / -1;
+}
+
+.group-form .form-section-label {
+  color: #526057;
+  font-size: 12px;
+}
+
+.assignee-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.assignee-picker label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #edf0ed;
+  border-radius: 8px;
+  color: #526057;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.assignee-picker label > input {
+  width: 15px;
+  min-height: 15px;
+  accent-color: #286b55;
+}
+
+.assignee-picker label span,
+.task-assignee-row > span {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.assignee-picker small,
+.task-assignee-row small {
+  color: #8a948d;
+  font-size: 10px;
+}
+
+.task-editor {
+  margin-bottom: 16px;
+}
+
+.task-editor h3 {
+  margin: 0 0 18px;
+}
+
+.project-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 15px;
+}
+
+.project-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.project-card {
+  min-width: 0;
+  padding: 17px;
+  border: 1px solid #e6eae6;
+  border-radius: 11px;
+  background: #fff;
+}
+
+.project-card-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.project-card-open h2 {
+  margin: 15px 0 6px;
+  color: #344139;
+  font-size: 15px;
+}
+
+.project-card-open > p {
+  min-height: 38px;
+  margin: 0;
+  color: #78827b;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.project-progress {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  color: #78827b;
+  font-size: 10px;
+}
+
+.progress-track {
+  overflow: hidden;
+  height: 7px;
+  border-radius: 99px;
+  background: #edf1ed;
+}
+
+.progress-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #398568;
+}
+
+.project-archive-button {
+  margin-top: 13px;
+}
+
+.invitation-count {
+  display: inline-grid;
+  min-width: 20px;
+  height: 20px;
+  place-items: center;
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: #e7f2eb;
+  color: #286b55;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.invitation-link {
+  display: grid;
+  gap: 7px;
+  margin: 14px 0;
+  color: #526057;
+  font-size: 11px;
+}
+
+.invitation-link > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.invitation-link input {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 9px;
+  border: 1px solid #e2e7e2;
+  border-radius: 7px;
+  color: #526057;
+  font-size: 11px;
+}
+
+.invitation-list {
+  display: grid;
+  gap: 13px;
+}
+
+.invitation-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.invitation-card h2,
+.invitation-success h2 {
+  margin: 5px 0;
+  color: #344139;
+  font-size: 16px;
+}
+
+.invitation-card .group-action-list {
+  flex-shrink: 0;
+}
+
+.invitation-success {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 15px;
+}
+
+.invitation-success p {
+  margin: 0;
+  color: #78827b;
+  font-size: 12px;
+}
+
+.invitation-status-message {
+  margin: 0 0 14px;
+  padding: 11px 13px;
+  border: 1px solid #d6eadc;
+  border-radius: 8px;
+  background: #f0f8f2;
+  color: #28714e;
+  font-size: 12px;
+}
+
+.project-editor {
+  margin-bottom: 18px;
+}
+
+.project-overview {
+  display: grid;
+  gap: 16px;
+}
+
+.project-overview > div:not(.group-action-list) {
+  display: flex;
+  justify-content: space-between;
+  gap: 15px;
+  color: #78827b;
+  font-size: 12px;
+}
+
+.project-overview strong {
+  color: #344139;
+  font-weight: 600;
+  text-align: right;
+}
+
+.project-due-stat {
+  font-size: 13px;
+}
+
+.project-member-add {
+  margin-bottom: 14px;
+}
+
+.project-member-add select {
+  width: 100%;
+}
+
+.group-task-list {
+  display: grid;
+  gap: 12px;
+}
+
+.group-task-card {
+  min-width: 0;
+  padding: 17px 19px;
+  border: 1px solid #e6eae6;
+  border-radius: 11px;
+  background: #fff;
+}
+
+.group-task-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 15px;
+}
+
+.group-task-heading h3,
+.task-comments-panel h2 {
+  margin: 0;
+  color: #344139;
+  font-size: 14px;
+}
+
+.group-task-heading p {
+  margin: 5px 0 0;
+  color: #78827b;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.group-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 17px;
+  margin-top: 13px;
+  color: #87918a;
+  font-size: 10px;
+}
+
+.task-assignees {
+  display: grid;
+  gap: 8px;
+  margin-top: 15px;
+  padding-top: 12px;
+  border-top: 1px solid #edf0ed;
+}
+
+.task-assignees > strong {
+  color: #526057;
+  font-size: 11px;
+}
+
+.task-assignee-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: #526057;
+  font-size: 11px;
+}
+
+.task-assignee-row select {
+  min-height: 30px;
+}
+
+.task-status--done {
+  background: #e9f4ed;
+  color: #28714e;
+}
+
+.task-status--in_progress {
+  background: #eef4fa;
+  color: #47749a;
+}
+
+.task-status--cancelled {
+  background: #f6eeee;
+  color: #9c5751;
+}
+
+.group-task-card .group-action-list {
+  margin-top: 14px;
+}
+
+.task-comments-backdrop {
+  position: fixed;
+  z-index: 60;
+  inset: 0;
+  display: grid;
+  justify-items: end;
+  background: rgb(24 34 29 / 35%);
+}
+
+.task-comments-panel {
+  display: flex;
+  width: min(520px, 100%);
+  height: 100%;
+  flex-direction: column;
+  padding: 25px;
+  background: #fff;
+  box-shadow: -10px 0 32px rgb(26 39 31 / 12%);
+}
+
+.comment-list {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 11px;
+  overflow-y: auto;
+  margin: 20px 0;
+}
+
+.task-comment {
+  padding: 12px;
+  border: 1px solid #edf0ed;
+  border-radius: 9px;
+  background: #fbfcfb;
+}
+
+.task-comment strong {
+  color: #344139;
+  font-size: 11px;
+}
+
+.task-comment small {
+  float: right;
+  color: #8a948d;
+  font-size: 10px;
+}
+
+.task-comment p {
+  margin: 8px 0 0;
+  color: #5f6b63;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.comment-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.comment-form textarea {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #e2e7e2;
+  border-radius: 8px;
+  color: #344139;
+  font: inherit;
+  font-size: 12px;
+  resize: vertical;
 }
 
 .group-grid {
@@ -1576,12 +2023,14 @@
 
   .group-create-card,
   .group-editor-card,
-  .content-card {
+  .content-card,
+  .task-comments-panel {
     padding: 16px;
   }
 
   .group-create-card form,
-  .group-editor-card {
+  .group-editor-card,
+  .group-form {
     grid-template-columns: 1fr;
     gap: 8px;
   }
@@ -1593,6 +2042,21 @@
 
   .group-section-grid {
     grid-template-columns: 1fr;
+  }
+
+  .project-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .group-task-heading {
+    flex-direction: column;
+  }
+
+  .invitation-card,
+  .invitation-success {
+    align-items: stretch;
+    flex-direction: column;
   }
 
   .invite-row {
