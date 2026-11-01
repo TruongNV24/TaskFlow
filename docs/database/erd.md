@@ -13,6 +13,7 @@ erDiagram
     groups ||--o{ group_memberships : "has members"
     users ||--o{ group_invitations : "sends"
     groups ||--o{ group_invitations : "receives"
+    group_invitations o|--o| notifications : "may notify"
     users o|--o{ projects : "owns personal projects"
     groups o|--o{ projects : "owns group projects"
     users ||--o{ project_memberships : "gets project access"
@@ -81,8 +82,12 @@ erDiagram
         uuid group_id FK
         uuid invited_by_user_id FK
         text email
+        text role
         bytes token_hash UK
         timestamptz expires_at
+        timestamptz accepted_at
+        timestamptz declined_at
+        timestamptz revoked_at
     }
     projects {
         uuid id PK
@@ -191,6 +196,8 @@ erDiagram
         uuid target_id
         jsonb payload
         timestamptz read_at
+        timestamptz processed_at
+        uuid invitation_id FK
     }
     notification_preferences {
         uuid user_id PK "composite PK; FK to users"

@@ -1822,6 +1822,116 @@
   align-self: start;
 }
 
+.group-section-grid--members {
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 16px;
+}
+
+.notification-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 18px;
+}
+
+.notification-heading {
+  align-items: center;
+  gap: 20px;
+}
+
+.notification-list {
+  display: grid;
+  gap: 12px;
+}
+
+.notification-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 20px;
+}
+
+.notification-card--unread {
+  border-color: #b7d5c2;
+  background: #fbfefc;
+}
+
+.notification-card-content {
+  min-width: 0;
+}
+
+.notification-card-content h2 {
+  margin: 3px 0 7px;
+  color: #26352c;
+  font-size: 17px;
+}
+
+.notification-card-content p:not(.section-eyebrow) {
+  margin: 0 0 8px;
+  color: #5f6e64;
+  line-height: 1.55;
+}
+
+.notification-card-content small {
+  color: #849087;
+  font-size: 12px;
+}
+
+.notification-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.notification-status {
+  display: inline-flex;
+  margin-top: 10px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #f0f2f0;
+  color: #59645d;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.notification-status--accepted {
+  background: #e8f4ec;
+  color: #28714a;
+}
+
+.notification-status--declined,
+.notification-status--revoked,
+.notification-status--expired {
+  background: #f4eeee;
+  color: #865d5d;
+}
+
+.notification-success,
+.notification-toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.notification-toast {
+  color: #286b55;
+  font-size: 13px;
+}
+
+.notification-error {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.notification-error .field-error {
+  margin: 0;
+}
+
 .invite-form {
   display: flex;
   flex-direction: column;
@@ -2042,6 +2152,16 @@
 
   .group-section-grid {
     grid-template-columns: 1fr;
+  }
+
+  .notification-card,
+  .notification-success {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .notification-actions {
+    flex-wrap: wrap;
   }
 
   .project-toolbar {

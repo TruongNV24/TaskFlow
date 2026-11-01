@@ -71,6 +71,9 @@ export async function checkDatabaseReadiness(
     projects: boolean
     tasks: boolean
     user_sessions: boolean
+    group_invitations: boolean
+    notifications: boolean
+    notification_invitation_support: boolean
   }>(`
     SELECT
       to_regclass('public.users') IS NOT NULL AS users,
@@ -78,7 +81,16 @@ export async function checkDatabaseReadiness(
       to_regclass('public.group_memberships') IS NOT NULL AS group_memberships,
       to_regclass('public.projects') IS NOT NULL AS projects,
       to_regclass('public.tasks') IS NOT NULL AS tasks,
-      to_regclass('public.user_sessions') IS NOT NULL AS user_sessions
+      to_regclass('public.user_sessions') IS NOT NULL AS user_sessions,
+      to_regclass('public.group_invitations') IS NOT NULL AS group_invitations,
+      to_regclass('public.notifications') IS NOT NULL AS notifications,
+      (
+        SELECT count(*) = 2
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'notifications'
+          AND column_name IN ('invitation_id', 'processed_at')
+      ) AS notification_invitation_support
   `)
 
   const schema = result.rows[0]
@@ -89,6 +101,9 @@ export async function checkDatabaseReadiness(
       schema.group_memberships &&
       schema.projects &&
       schema.tasks &&
-      schema.user_sessions,
+      schema.user_sessions &&
+      schema.group_invitations &&
+      schema.notifications &&
+      schema.notification_invitation_support,
   )
 }

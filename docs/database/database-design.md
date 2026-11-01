@@ -18,14 +18,14 @@ Hiện trạng được đối chiếu với migration `backend/migrations/20261
 8. `20261027000700_notifications`
 9. `20261027000800_user_sessions`
 
-Sau lần xác minh schema ngày 2026-10-27, repository bổ sung migration `20261030000100_task_start_tracking` để thêm `tasks.start_date` và `tasks.started_at`. Đây là migration mới, không chỉnh sửa migration đã áp dụng; cần chạy migration trên môi trường local trước khi dùng phiên bản API mới.
+Sau lần xác minh schema ngày 2026-10-27, repository bổ sung các migration `20261030000100_task_start_tracking`, `20261031000100_task_assignment_status`, `20261031000200_project_lifecycle`, `20261031000300_group_invitation_responses` và `20261101000100_group_invitation_notifications`. Các migration mới không chỉnh sửa migration đã áp dụng; `20261101000100_group_invitation_notifications` cần được chạy trên môi trường PostgreSQL trước khi dùng API notification mới. Trạng thái áp dụng của migration mới nhất chưa được xác minh trong phiên này.
 
 ### Trạng thái bảng
 
 - Năm bảng `users`, `groups`, `group_memberships`, `projects`, `tasks` đã được mở rộng.
 - Mười sáu bảng còn lại đã được tạo theo các migration ở trên.
 - `pgmigrations` là bảng kỹ thuật, không tính trong 21 bảng nghiệp vụ.
-- Schema hiện diện không đồng nghĩa chức năng CRUD, phân quyền HTTP, đăng ký/đăng nhập, gửi email, upload file hay xử lý thông báo đã được triển khai.
+- Schema hiện diện không đồng nghĩa chức năng CRUD, phân quyền HTTP, đăng ký/đăng nhập, gửi email hoặc upload file đã được triển khai.
 
 PostgreSQL dùng `uuid` làm khóa chính và `timestamptz` cho thời điểm nghiệp vụ. Backend hiện dùng `pg` và `node-pg-migrate`; chưa có ORM, repository nghiệp vụ hoặc model persistence trong mã nguồn được kiểm tra. Tệp đính kèm được thiết kế lưu nội dung ngoài PostgreSQL.
 
@@ -169,10 +169,10 @@ Khi rời nhóm, trigger thu hồi quyền project, kết thúc assignment và r
 | `role` | `text` | Không | CHECK `admin/member`; không cho mời owner trực tiếp |
 | `token_hash` | `bytea` | Không | UNIQUE; token thô không lưu |
 | `expires_at` | `timestamptz` | Không | Hạn mời |
-| `accepted_at`, `revoked_at` | `timestamptz` | Có | Trạng thái kết thúc |
+| `accepted_at`, `revoked_at`, `declined_at` | `timestamptz` | Có | Tối đa một trạng thái kết thúc; quá hạn được xác định từ `expires_at` |
 | `created_at` | `timestamptz` | Không | Thời điểm phát hành |
 
-Unique partial `(group_id, lower(email))` cho lời mời chưa accepted/revoked; CHECK ngăn accepted và revoked cùng lúc. Trigger yêu cầu inviter đang active; rời group sẽ revoke invitations đang chờ. Hạn dùng vẫn phải được kiểm tra khi accept.
+Unique partial `(group_id, lower(email))` cho lời mời chưa accepted/revoked/declined; CHECK ngăn nhiều trạng thái kết thúc. Trigger yêu cầu inviter đang active; rời group sẽ revoke invitations đang chờ. Hạn dùng vẫn phải được kiểm tra khi accept.
 
 ### 4.3 Dự án và công việc
 
@@ -383,10 +383,11 @@ CHECK đúng một scope owner/group. Chỉ ghi metadata cần cho audit; không
 | `target_type` | `text` | Có | Loại đối tượng tham chiếu |
 | `target_id` | `uuid` | Có | ID polymorphic; không tự cấp quyền |
 | `payload` | `jsonb` | Không | Mặc định `{}`; dữ liệu hiển thị tối thiểu |
-| `read_at`, `expires_at` | `timestamptz` | Có | Trạng thái đọc/hạn lưu |
+| `invitation_id` | `uuid` | Có | FK tới `group_invitations`; unique cho mỗi invitation |
+| `read_at`, `processed_at`, `expires_at` | `timestamptz` | Có | Đọc, đã xử lý và hạn lưu là các trạng thái riêng |
 | `created_at` | `timestamptz` | Không | Tạo lúc |
 
-Index `(recipient_user_id,created_at DESC)` và partial unread index. Notification không cấp quyền truy cập; khi mở phải kiểm tra lại quyền resource.
+Index `(recipient_user_id,created_at DESC)` và partial unread index. `GROUP_INVITATION` chỉ là thông báo tham chiếu invitation, không thay thế dữ liệu nghiệp vụ invitation. Notification không cấp quyền truy cập; mọi thao tác accept/decline vẫn xác minh session, email và trạng thái invitation ở backend.
 
 #### `notification_preferences` — **Đã triển khai**
 
@@ -461,7 +462,7 @@ Có thể cascade xóa preference khi hard-delete user; quyết định các cha
 | `task_checklists`, `task_checklist_items` | Unique theo parent và position | Tải danh sách có thứ tự |
 | `task_comments` | `(task_id,created_at DESC)` | Phân trang comments |
 | `attachments` | `(task_id,created_at DESC)`; partial comment | Liệt kê metadata |
-| `notifications` | Inbox theo recipient/created; partial unread; partial expiry | Inbox và cleanup |
+| `notifications` | Inbox theo recipient/created; partial unread/expiry; unique invitation reference | Inbox, unread count và chống thông báo trùng |
 | `activity_logs` | Partial group/created và owner/created | Timeline theo scope |
 | Token tables | Unique token hash; `(user_id,expires_at)` | Tra token và cleanup |
 

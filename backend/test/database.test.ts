@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { getDatabaseConfig, type DatabaseEnvironment } from '../src/database.js'
+import {
+  checkDatabaseReadiness,
+  getDatabaseConfig,
+  type DatabaseEnvironment,
+} from '../src/database.js'
+import type { Pool } from 'pg'
 
 const validEnvironment: DatabaseEnvironment = {
   DB_HOST: 'localhost',
@@ -53,5 +58,32 @@ describe('getDatabaseConfig', () => {
       () => getDatabaseConfig({ ...validEnvironment, DB_SSL: 'sometimes' }),
       { message: 'DB_SSL must be either true or false.' },
     )
+  })
+})
+
+describe('checkDatabaseReadiness', () => {
+  it('requires invitation notification schema support', async () => {
+    let readinessQuery = ''
+    const pool = {
+      async query(query: string) {
+        readinessQuery = query
+        return {
+          rows: [{
+            users: true,
+            groups: true,
+            group_memberships: true,
+            projects: true,
+            tasks: true,
+            user_sessions: true,
+            group_invitations: true,
+            notifications: true,
+            notification_invitation_support: false,
+          }],
+        }
+      },
+    } as unknown as Pool
+
+    assert.equal(await checkDatabaseReadiness(pool), false)
+    assert.match(readinessQuery, /notification_invitation_support/)
   })
 })

@@ -952,19 +952,23 @@ export function createGroupRouter(
       id: string
       email: string
       role: GroupRole
+      inviter_name: string
       created_at: string
       expires_at: string
       accepted_at: string | null
       revoked_at: string | null
       declined_at: string | null
     }>(
-      `SELECT id, email, role, created_at, expires_at, accepted_at, revoked_at, declined_at
-       FROM group_invitations
-       WHERE group_id = $1
-         AND accepted_at IS NULL
-         AND revoked_at IS NULL
-         AND declined_at IS NULL
-       ORDER BY created_at DESC`,
+      `SELECT gi.id, gi.email, gi.role, gi.created_at, gi.expires_at,
+         gi.accepted_at, gi.revoked_at, gi.declined_at,
+         inviter.display_name AS inviter_name
+       FROM group_invitations gi
+       JOIN users inviter ON inviter.id = gi.invited_by_user_id
+       WHERE gi.group_id = $1
+         AND gi.accepted_at IS NULL
+         AND gi.revoked_at IS NULL
+         AND gi.declined_at IS NULL
+       ORDER BY gi.created_at DESC`,
       [groupId],
     )
 
@@ -1062,7 +1066,7 @@ export function createGroupRouter(
     let invitation: { id: string; email: string; role: GroupRole; created_at: string; expires_at: string }
     try {
       await client.query('BEGIN')
-      await client.query(
+      const expiredInvitations = await client.query<{ id: string }>(
         `UPDATE group_invitations
          SET revoked_at = now()
          WHERE group_id = $1 AND lower(email) = $2
@@ -1070,6 +1074,14 @@ export function createGroupRouter(
            AND declined_at IS NULL AND expires_at <= now()`,
         [groupId, normalizedEmail],
       )
+      if (expiredInvitations.rows.length > 0) {
+        await client.query(
+          `UPDATE notifications
+           SET processed_at = COALESCE(processed_at, now())
+           WHERE invitation_id = ANY($1::uuid[])`,
+          [expiredInvitations.rows.map((item) => item.id)],
+        )
+      }
       const result = await client.query<typeof invitation>(
         `INSERT INTO group_invitations (group_id, invited_by_user_id, email, role, token_hash, expires_at)
          VALUES ($1, $2, $3, $4, $5, now() + interval '7 days')
@@ -1086,6 +1098,30 @@ export function createGroupRouter(
          )
          VALUES ($1, $2, 'group_invitation_created', 'invitation', $3, $4::jsonb)`,
         [groupId, userId, invitation.id, JSON.stringify({ email: normalizedEmail, role })],
+      )
+      await client.query(
+        `INSERT INTO notifications (
+           recipient_user_id, group_id, type, target_type, target_id,
+           payload, expires_at, invitation_id
+         )
+         SELECT recipient.id, gi.group_id, 'GROUP_INVITATION',
+           'group_invitation', gi.id,
+           jsonb_build_object(
+             'title', 'Lời mời tham gia nhóm',
+             'message', inviter.display_name || ' đã mời bạn tham gia ' || g.name || '.',
+             'inviter_name', inviter.display_name,
+             'group_name', g.name,
+             'role', gi.role
+           ),
+           gi.expires_at, gi.id
+         FROM group_invitations gi
+         JOIN groups g ON g.id = gi.group_id
+         JOIN users inviter ON inviter.id = gi.invited_by_user_id
+         JOIN users recipient ON lower(recipient.email) = lower(gi.email)
+           AND recipient.deleted_at IS NULL
+         WHERE gi.id = $1
+         ON CONFLICT (invitation_id) WHERE invitation_id IS NOT NULL DO NOTHING`,
+        [invitation.id],
       )
       await client.query('COMMIT')
     } catch (error) {
@@ -1112,7 +1148,7 @@ export function createGroupRouter(
     }
 
     response.status(201).json({
-      invitation,
+      invitation: { ...invitation, inviter_name: group.inviter_name },
       inviteUrl: invitationUrl,
       emailStatus,
     })
@@ -1230,6 +1266,13 @@ export function createGroupRouter(
          VALUES ($1, $2, 'group_invitation_accepted', 'invitation', $3, $4::jsonb)`,
         [invitation.group_id, userId, invitation.id, JSON.stringify({ role: invitation.role })],
       )
+      await client.query(
+        `UPDATE notifications
+         SET processed_at = COALESCE(processed_at, now()),
+             read_at = COALESCE(read_at, now())
+         WHERE invitation_id = $1 AND recipient_user_id = $2`,
+        [invitation.id, userId],
+      )
       await client.query('COMMIT')
 
       response.json({
@@ -1316,6 +1359,13 @@ export function createGroupRouter(
          VALUES ($1, $2, 'group_invitation_declined', 'invitation', $3)`,
         [invitation.group_id, userId, invitation.id],
       )
+      await client.query(
+        `UPDATE notifications
+         SET processed_at = COALESCE(processed_at, now()),
+             read_at = COALESCE(read_at, now())
+         WHERE invitation_id = $1 AND recipient_user_id = $2`,
+        [invitation.id, userId],
+      )
       await client.query('COMMIT')
       response.json({ message: 'Lời mời đã được từ chối.' })
     } catch (error) {
@@ -1345,28 +1395,45 @@ export function createGroupRouter(
       })
       return
     }
-    const result = await pool.query<{ id: string }>(
-      `UPDATE group_invitations
-       SET revoked_at = now()
-       WHERE id = $1 AND group_id = $2
-         AND accepted_at IS NULL AND revoked_at IS NULL AND declined_at IS NULL
-       RETURNING id`,
-      [invitationId, groupId],
-    )
-    if (!result.rows[0]) {
-      response.status(404).json({
-        error: 'invitation_unavailable',
-        message: 'Lời mời không tồn tại hoặc đã được xử lý.',
-      })
-      return
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const result = await client.query<{ id: string }>(
+        `UPDATE group_invitations
+         SET revoked_at = now()
+         WHERE id = $1 AND group_id = $2
+           AND accepted_at IS NULL AND revoked_at IS NULL AND declined_at IS NULL
+         RETURNING id`,
+        [invitationId, groupId],
+      )
+      if (!result.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(404).json({
+          error: 'invitation_unavailable',
+          message: 'Lời mời không tồn tại hoặc đã được xử lý.',
+        })
+        return
+      }
+      await client.query(
+        `UPDATE notifications
+         SET processed_at = COALESCE(processed_at, now())
+         WHERE invitation_id = $1`,
+        [invitationId],
+      )
+      await client.query(
+        `INSERT INTO activity_logs (
+           group_id, actor_user_id, event_type, target_type, target_id
+         )
+         VALUES ($1, $2, 'group_invitation_revoked', 'invitation', $3)`,
+        [groupId, userId, invitationId],
+      )
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
     }
-    await pool.query(
-      `INSERT INTO activity_logs (
-         group_id, actor_user_id, event_type, target_type, target_id
-       )
-       VALUES ($1, $2, 'group_invitation_revoked', 'invitation', $3)`,
-      [groupId, userId, invitationId],
-    )
     response.status(204).end()
   }))
 

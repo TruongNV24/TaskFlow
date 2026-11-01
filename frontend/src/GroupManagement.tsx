@@ -32,6 +32,7 @@ interface GroupInvitation {
   id: string
   email: string
   role: 'owner' | 'admin' | 'member'
+  inviter_name: string
   created_at: string
   expires_at: string
   accepted_at: string | null
@@ -206,13 +207,30 @@ async function fetchGroups(): Promise<GroupSummary[]> {
   return result.groups
 }
 
+function getGroupRoute(pathname: string): { groupId: string; projectId?: string } | null {
+  const projectMatch = pathname.match(/^\/groups\/([^/]+)\/projects\/([^/]+)\/?$/)
+  if (projectMatch?.[1] && projectMatch[2]) {
+    return {
+      groupId: decodeURIComponent(projectMatch[1]),
+      projectId: decodeURIComponent(projectMatch[2]),
+    }
+  }
+
+  const groupMatch = pathname.match(/^\/groups\/([^/]+)\/?$/)
+  return groupMatch?.[1]
+    ? { groupId: decodeURIComponent(groupMatch[1]) }
+    : null
+}
+
 export default function GroupManagement({
   user,
   initialGroupId,
+  initialProjectId,
   onBackToTasks,
 }: {
   user: User
   initialGroupId?: string | null
+  initialProjectId?: string | null
   onBackToTasks: () => void
 }) {
   const [groups, setGroups] = useState<GroupSummary[]>([])
@@ -227,6 +245,8 @@ export default function GroupManagement({
   const [projectTasks, setProjectTasks] = useState<GroupTask[]>([])
   const [activities, setActivities] = useState<GroupActivity[]>([])
   const [projectTab, setProjectTab] = useState<'overview' | 'tasks' | 'members' | 'activity'>('overview')
+  const [projectTaskSearch, setProjectTaskSearch] = useState('')
+  const [projectTaskStatus, setProjectTaskStatus] = useState('')
   const [projectForm, setProjectForm] = useState({ name: '', description: '', startDate: '', dueAt: '' })
   const [showProjectForm, setShowProjectForm] = useState(false)
   const [savingProject, setSavingProject] = useState(false)
@@ -278,6 +298,9 @@ export default function GroupManagement({
           setGroups(loadedGroups)
           if (initialGroupId) {
             await loadGroupDetail(initialGroupId, false)
+            if (initialProjectId) {
+              await loadProject(initialProjectId, initialGroupId)
+            }
           }
         }
       } catch (error) {
@@ -293,7 +316,7 @@ export default function GroupManagement({
     return () => {
       active = false
     }
-  }, [initialGroupId])
+  }, [initialGroupId, initialProjectId])
 
   async function loadGroupDetail(groupId: string, showLoading = true) {
     if (showLoading) {
@@ -338,16 +361,16 @@ export default function GroupManagement({
     }
   }
 
-  async function loadProject(projectId: string) {
-    if (!selectedGroupId) return
+  async function loadProject(projectId: string, groupId = selectedGroupId) {
+    if (!groupId) return
     setDetailLoading(true)
     setDetailError('')
     try {
       const [projectResponse, membersResponse, tasksResponse, activityResponse] = await Promise.all([
-        fetch(`/api/groups/${selectedGroupId}/projects/${projectId}`, { credentials: 'include' }),
-        fetch(`/api/groups/${selectedGroupId}/projects/${projectId}/members`, { credentials: 'include' }),
-        fetch(`/api/groups/${selectedGroupId}/tasks?projectId=${encodeURIComponent(projectId)}`, { credentials: 'include' }),
-        fetch(`/api/groups/${selectedGroupId}/activity?projectId=${encodeURIComponent(projectId)}`, { credentials: 'include' }),
+        fetch(`/api/groups/${groupId}/projects/${projectId}`, { credentials: 'include' }),
+        fetch(`/api/groups/${groupId}/projects/${projectId}/members`, { credentials: 'include' }),
+        fetch(`/api/groups/${groupId}/tasks?projectId=${encodeURIComponent(projectId)}`, { credentials: 'include' }),
+        fetch(`/api/groups/${groupId}/activity?projectId=${encodeURIComponent(projectId)}`, { credentials: 'include' }),
       ])
       if (!projectResponse.ok) {
         throw new Error(await readApiError(projectResponse, 'Không thể tải project.'))
@@ -372,9 +395,48 @@ export default function GroupManagement({
     }
   }
 
+  useEffect(() => {
+    function handlePopState() {
+      if (window.location.pathname === '/groups') {
+        setSelectedGroupId(null)
+        setSelectedProject(null)
+        setTab('overview')
+        return
+      }
+
+      const route = getGroupRoute(window.location.pathname)
+      if (!route) return
+
+      setSelectedGroupId(route.groupId)
+      setSelectedProject(null)
+      if (route.projectId) {
+        setTab('projects')
+        void (async () => {
+          await loadGroupDetail(route.groupId)
+          await loadProject(route.projectId!, route.groupId)
+        })()
+      } else {
+        setTab('overview')
+        void loadGroupDetail(route.groupId)
+      }
+    }
+
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
+
   function openProject(project: GroupProject) {
     setSelectedProject(project)
     setProjectTab('overview')
+    setProjectTaskSearch('')
+    setProjectTaskStatus('')
+    if (selectedGroupId) {
+      window.history.pushState(
+        {},
+        '',
+        `/groups/${encodeURIComponent(selectedGroupId)}/projects/${encodeURIComponent(project.id)}`,
+      )
+    }
     void loadProject(project.id)
   }
 
@@ -402,7 +464,9 @@ export default function GroupManagement({
 
       const result: { group: GroupDetail } = await response.json()
       setGroupForm({ name: '', description: '' })
+      setInviteUrl('')
       setSelectedGroupId(result.group.id)
+      window.history.pushState({}, '', `/groups/${encodeURIComponent(result.group.id)}`)
       setToast('Đã tạo nhóm mới.')
       await loadGroups()
       await loadGroupDetail(result.group.id)
@@ -510,6 +574,10 @@ export default function GroupManagement({
       })
       if (!response.ok) throw new Error(await readApiError(response, 'Không thể lưu trữ project.'))
       setSelectedProject(null)
+      setTab('projects')
+      if (selectedGroupId) {
+        window.history.pushState({}, '', `/groups/${encodeURIComponent(selectedGroupId)}`)
+      }
       setToast('Đã lưu trữ project.')
       await loadGroupDetail(selectedGroupId)
     } catch (error) {
@@ -656,6 +724,25 @@ export default function GroupManagement({
       setToast('Đã cập nhật trạng thái phần việc.')
     } catch (error) {
       setDetailError(error instanceof Error ? error.message : 'Không thể cập nhật trạng thái phân công.')
+    }
+  }
+
+  async function changeTaskStatus(task: GroupTask, status: GroupTask['status']) {
+    if (!selectedGroupId) return
+    try {
+      const response = await fetch(`/api/groups/${selectedGroupId}/tasks/${task.id}`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      })
+      if (!response.ok) {
+        throw new Error(await readApiError(response, 'Không thể cập nhật trạng thái công việc.'))
+      }
+      await refreshTaskList()
+      setToast('Đã cập nhật trạng thái công việc.')
+    } catch (error) {
+      setDetailError(error instanceof Error ? error.message : 'Không thể cập nhật trạng thái công việc.')
     }
   }
 
@@ -816,6 +903,7 @@ export default function GroupManagement({
       setMembers((current) => current.filter((item) => item.id !== member.id))
       setToast('Đã xóa thành viên khỏi nhóm.')
       if (member.id === user.id) {
+        setInviteUrl('')
         setSelectedGroupId(null)
         setGroupDetail(null)
       }
@@ -844,8 +932,25 @@ export default function GroupManagement({
 
   function openGroup(groupId: string) {
     setSelectedProject(null)
+    setInviteUrl('')
     setSelectedGroupId(groupId)
+    window.history.pushState({}, '', `/groups/${encodeURIComponent(groupId)}`)
     void loadGroupDetail(groupId)
+  }
+
+  function returnToProjects() {
+    setSelectedProject(null)
+    setTab('projects')
+    setShowProjectForm(false)
+    if (selectedGroupId) {
+      window.history.pushState({}, '', `/groups/${encodeURIComponent(selectedGroupId)}`)
+    }
+  }
+
+  function returnToGroupList() {
+    setSelectedGroupId(null)
+    setSelectedProject(null)
+    window.history.pushState({}, '', '/groups')
   }
 
   function renderMemberTable() {
@@ -1051,144 +1156,6 @@ export default function GroupManagement({
       )
     }
 
-    if (selectedProject && selectedGroupId) {
-      const remainingGroupMembers = members.filter(
-        (member) => !projectMembers.some((projectMember) => projectMember.id === member.id),
-      )
-      return (
-        <main className="tasks-main">
-          <header className="tasks-topbar">
-            <div className="breadcrumbs">
-              <span>Nhóm</span><span>›</span>
-              <button type="button" className="breadcrumb-button" onClick={() => setSelectedProject(null)}>Dự án</button>
-              <span>›</span><strong>{selectedProject.name}</strong>
-            </div>
-            <div className="topbar-actions">
-              <button type="button" className="button button--secondary" onClick={() => setSelectedProject(null)}>Quay lại dự án</button>
-            </div>
-          </header>
-          <div className="tasks-content">
-            <div className="page-heading">
-              <div>
-                <p className="section-eyebrow">PROJECT</p>
-                <h1>{selectedProject.name}</h1>
-                <p className="page-description">{selectedProject.description || 'Chưa có mô tả project.'}</p>
-              </div>
-              <div className="group-action-list">
-                {projectCanManage && (
-                  <>
-                    <button type="button" className="button button--secondary" onClick={() => openProjectEditor(selectedProject)}>Chỉnh sửa</button>
-                    {canManageGroup && (
-                      <button type="button" className="button button--secondary" onClick={() => void archiveProject(selectedProject)}>Lưu trữ</button>
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
-
-            {detailError && <p className="field-error" role="alert">{detailError}</p>}
-            {detailLoading && <p className="info-message">Đang tải project…</p>}
-            {showProjectForm && (
-              <div className="content-card project-editor">
-                <form className="group-form" onSubmit={(event) => void handleSaveProject(event)}>
-                  <label htmlFor="project-name">Tên project</label>
-                  <input id="project-name" required maxLength={100} value={projectForm.name} onChange={(event) => setProjectForm((current) => ({ ...current, name: event.target.value }))} />
-                  <label htmlFor="project-description">Mô tả</label>
-                  <textarea id="project-description" rows={3} maxLength={2000} value={projectForm.description} onChange={(event) => setProjectForm((current) => ({ ...current, description: event.target.value }))} />
-                  <label htmlFor="project-start-date">Ngày bắt đầu</label>
-                  <input id="project-start-date" type="date" value={projectForm.startDate} onChange={(event) => setProjectForm((current) => ({ ...current, startDate: event.target.value }))} />
-                  <label htmlFor="project-due-date">Hạn hoàn thành</label>
-                  <input id="project-due-date" type="datetime-local" value={projectForm.dueAt} onChange={(event) => setProjectForm((current) => ({ ...current, dueAt: event.target.value }))} />
-                  <div className="dialog-actions">
-                    <button type="button" className="button button--secondary" onClick={() => setShowProjectForm(false)}>Hủy</button>
-                    <button type="submit" className="button button--primary" disabled={savingProject}>{savingProject ? 'Đang lưu…' : 'Lưu project'}</button>
-                  </div>
-                </form>
-              </div>
-            )}
-
-            <div className="group-dashboard-grid">
-              <div className="group-stat-card">
-                <span>Tiến độ công việc</span>
-                <strong>{selectedProject.progress === null ? 'Chưa có dữ liệu' : `${selectedProject.progress}%`}</strong>
-                {selectedProject.progress !== null && <div className="progress-track"><span style={{ width: `${selectedProject.progress}%` }} /></div>}
-              </div>
-              <div className="group-stat-card"><span>Đã hoàn thành</span><strong>{selectedProject.task_completed} / {selectedProject.task_total}</strong></div>
-              <div className="group-stat-card"><span>Trạng thái</span><strong>{selectedProject.status === 'completed' ? 'Hoàn thành' : 'Đang thực hiện'}</strong></div>
-              <div className="group-stat-card"><span>Hạn hoàn thành</span><strong className="project-due-stat">{formatDateTime(selectedProject.due_at)}</strong></div>
-            </div>
-
-            <div className="group-tabs">
-              {(['overview', 'tasks', 'members', 'activity'] as const).map((value) => (
-                <button key={value} type="button" className={`group-tab${projectTab === value ? ' group-tab--active' : ''}`} onClick={() => setProjectTab(value)}>
-                  {{ overview: 'Tổng quan', tasks: 'Công việc', members: 'Thành viên', activity: 'Hoạt động' }[value]}
-                </button>
-              ))}
-            </div>
-
-            {projectTab === 'overview' && (
-              <div className="content-card project-overview">
-                <div><span>Ngày bắt đầu</span><strong>{formatDate(selectedProject.start_date)}</strong></div>
-                <div><span>Hạn hoàn thành</span><strong>{formatDateTime(selectedProject.due_at)}</strong></div>
-                <div><span>Trạng thái project</span><strong>{selectedProject.status === 'completed' ? 'Hoàn thành' : 'Đang thực hiện'}</strong></div>
-                {canManageGroup && (
-                  <div className="group-action-list">
-                    {selectedProject.status !== 'completed' ? (
-                      <button type="button" className="button button--primary" onClick={() => void confirmProjectCompletion('completed')}>Xác nhận hoàn thành</button>
-                    ) : (
-                      <button type="button" className="button button--secondary" onClick={() => void confirmProjectCompletion('active')}>Mở lại project</button>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {projectTab === 'tasks' && (
-              <>
-                {canManageGroup && (
-                  <div className="project-toolbar">
-                    <p className="page-description">Các công việc chưa lưu trữ thuộc project này.</p>
-                    <button type="button" className="button button--primary" onClick={() => openTaskEditor('create')}>+ Tạo công việc</button>
-                  </div>
-                )}
-                {renderTaskForm()}
-                {renderTaskList(projectTasks)}
-              </>
-            )}
-
-            {projectTab === 'members' && (
-              <div className="content-card">
-                {canManageGroup && remainingGroupMembers.length > 0 && (
-                  <div className="project-member-add">
-                    <select aria-label="Thêm thành viên vào project" defaultValue="" onChange={(event) => { if (event.target.value) void addProjectMember(event.target.value); event.target.value = '' }}>
-                      <option value="">Chọn thành viên nhóm để thêm</option>
-                      {remainingGroupMembers.map((member) => <option key={member.id} value={member.id}>{member.display_name || member.email} · {member.email}</option>)}
-                    </select>
-                  </div>
-                )}
-                {projectMembers.length === 0 ? <p className="empty-state-copy">Project chưa có thành viên.</p> : (
-                  <ul className="group-list">
-                    {projectMembers.map((member) => (
-                      <li key={member.id} className="group-list-item">
-                        <div><strong>{member.display_name || member.email}</strong><small>{member.email} · {member.role === 'admin' ? 'Project Admin' : 'Member'}</small></div>
-                        {canManageGroup && <button type="button" className="button button--secondary button--small" onClick={() => void removeProjectMember(member)}>Gỡ</button>}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-
-            {projectTab === 'activity' && (
-              <div className="content-card">{renderActivityList(activities)}</div>
-            )}
-          </div>
-          {commentTask && renderCommentsPanel()}
-          {toast && <div className="task-toast" role="status" aria-live="polite">{toast}</div>}
-        </main>
-      )
-    }
-
     return (
       <div className="group-task-list">
         {tasks.map((task) => (
@@ -1198,7 +1165,17 @@ export default function GroupManagement({
                 <h3>{task.title}</h3>
                 <p>{task.description || 'Không có mô tả'}</p>
               </div>
-              <span className={`pill pill--status task-status--${task.status}`}>{taskStatusLabels[task.status]}</span>
+              {canManageGroup ? (
+                <select
+                  aria-label={`Trạng thái công việc ${task.title}`}
+                  value={task.status}
+                  onChange={(event) => void changeTaskStatus(task, event.target.value as GroupTask['status'])}
+                >
+                  {Object.entries(taskStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              ) : (
+                <span className={`pill pill--status task-status--${task.status}`}>{taskStatusLabels[task.status]}</span>
+              )}
             </div>
             <div className="group-task-meta">
               <span>Người tạo: {task.creator_name}</span>
@@ -1243,6 +1220,177 @@ export default function GroupManagement({
           </article>
         ))}
       </div>
+    )
+  }
+
+  function renderProjectDetail() {
+    if (!selectedProject || !selectedGroupId || !groupDetail) return null
+    const remainingGroupMembers = members.filter(
+      (member) => !projectMembers.some((projectMember) => projectMember.id === member.id),
+    )
+    const filteredProjectTasks = projectTasks.filter((task) => {
+      const matchesSearch = `${task.title} ${task.description ?? ''}`
+        .toLocaleLowerCase('vi-VN')
+        .includes(projectTaskSearch.trim().toLocaleLowerCase('vi-VN'))
+      return matchesSearch && (!projectTaskStatus || task.status === projectTaskStatus)
+    })
+    const projectTaskStats = {
+      todo: projectTasks.filter((task) => task.status === 'todo').length,
+      inProgress: projectTasks.filter((task) => task.status === 'in_progress').length,
+      completed: projectTasks.filter((task) => task.status === 'done').length,
+    }
+
+    return (
+      <main className="tasks-main">
+        <header className="tasks-topbar">
+          <div className="breadcrumbs">
+            <button type="button" className="breadcrumb-button" onClick={returnToGroupList}>Nhóm</button>
+            <span>›</span><strong>{groupDetail.name}</strong>
+            <span>›</span>
+            <button type="button" className="breadcrumb-button" onClick={returnToProjects}>Dự án</button>
+            <span>›</span><strong>{selectedProject.name}</strong>
+          </div>
+          <div className="topbar-actions">
+            <button type="button" className="button button--secondary" onClick={returnToProjects}>Quay lại dự án</button>
+          </div>
+        </header>
+        <div className="tasks-content">
+          <div className="page-heading">
+            <div>
+              <p className="section-eyebrow">PROJECT · {selectedProject.status === 'completed' ? 'HOÀN THÀNH' : 'ĐANG THỰC HIỆN'}</p>
+              <h1>{selectedProject.name}</h1>
+              <p className="page-description">{selectedProject.description || 'Chưa có mô tả project.'}</p>
+              <div className="group-card-meta">
+                <span>Bắt đầu {formatDate(selectedProject.start_date)}</span>
+                <span>Hạn {formatDateTime(selectedProject.due_at)}</span>
+              </div>
+            </div>
+            <div className="group-action-list">
+              {projectCanManage && (
+                <button type="button" className="button button--secondary" onClick={() => openProjectEditor(selectedProject)}>Chỉnh sửa</button>
+              )}
+              {canManageGroup && (
+                <button type="button" className="button button--secondary" onClick={() => void archiveProject(selectedProject)}>Lưu trữ</button>
+              )}
+            </div>
+          </div>
+
+          {detailError && <p className="field-error" role="alert">{detailError}</p>}
+          {detailLoading && <p className="info-message">Đang tải project…</p>}
+          {showProjectForm && (
+            <div className="content-card project-editor">
+              <form className="group-form" onSubmit={(event) => void handleSaveProject(event)}>
+                <label htmlFor="project-name">Tên project</label>
+                <input id="project-name" required maxLength={100} value={projectForm.name} onChange={(event) => setProjectForm((current) => ({ ...current, name: event.target.value }))} />
+                <label htmlFor="project-description">Mô tả</label>
+                <textarea id="project-description" rows={3} maxLength={2000} value={projectForm.description} onChange={(event) => setProjectForm((current) => ({ ...current, description: event.target.value }))} />
+                <label htmlFor="project-start-date">Ngày bắt đầu</label>
+                <input id="project-start-date" type="date" value={projectForm.startDate} onChange={(event) => setProjectForm((current) => ({ ...current, startDate: event.target.value }))} />
+                <label htmlFor="project-due-date">Hạn hoàn thành</label>
+                <input id="project-due-date" type="datetime-local" value={projectForm.dueAt} onChange={(event) => setProjectForm((current) => ({ ...current, dueAt: event.target.value }))} />
+                <div className="dialog-actions">
+                  <button type="button" className="button button--secondary" onClick={() => setShowProjectForm(false)}>Hủy</button>
+                  <button type="submit" className="button button--primary" disabled={savingProject}>{savingProject ? 'Đang lưu…' : 'Lưu project'}</button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          <div className="group-dashboard-grid">
+            <div className="group-stat-card">
+              <span>Tiến độ công việc</span>
+              <strong>{selectedProject.progress === null ? 'Chưa có dữ liệu tiến độ' : `${selectedProject.progress}%`}</strong>
+              {selectedProject.progress !== null && <div className="progress-track"><span style={{ width: `${selectedProject.progress}%` }} /></div>}
+            </div>
+            <div className="group-stat-card"><span>Tổng công việc</span><strong>{selectedProject.task_total}</strong></div>
+            <div className="group-stat-card"><span>Chưa bắt đầu</span><strong>{projectTaskStats.todo}</strong></div>
+            <div className="group-stat-card"><span>Đang thực hiện</span><strong>{projectTaskStats.inProgress}</strong></div>
+            <div className="group-stat-card"><span>Đã hoàn thành</span><strong>{projectTaskStats.completed}</strong></div>
+          </div>
+
+          <div className="group-tabs">
+            {(['overview', 'tasks', 'members', 'activity'] as const).map((value) => (
+              <button key={value} type="button" className={`group-tab${projectTab === value ? ' group-tab--active' : ''}`} onClick={() => setProjectTab(value)}>
+                {{ overview: 'Tổng quan', tasks: 'Công việc', members: 'Thành viên', activity: 'Hoạt động' }[value]}
+              </button>
+            ))}
+          </div>
+
+          {projectTab === 'overview' && (
+            <div className="content-card project-overview">
+              <div><span>Ngày bắt đầu</span><strong>{formatDate(selectedProject.start_date)}</strong></div>
+              <div><span>Hạn hoàn thành</span><strong>{formatDateTime(selectedProject.due_at)}</strong></div>
+              <div><span>Trạng thái project</span><strong>{selectedProject.status === 'completed' ? 'Hoàn thành' : 'Đang thực hiện'}</strong></div>
+              {canManageGroup && (
+                <div className="group-action-list">
+                  {selectedProject.status !== 'completed' ? (
+                    <button type="button" className="button button--primary" onClick={() => void confirmProjectCompletion('completed')}>Xác nhận hoàn thành</button>
+                  ) : (
+                    <button type="button" className="button button--secondary" onClick={() => void confirmProjectCompletion('active')}>Mở lại project</button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {projectTab === 'tasks' && (
+            <>
+              <div className="project-toolbar project-task-toolbar">
+                <p className="page-description">Các công việc chưa lưu trữ thuộc riêng project này.</p>
+                {canManageGroup && <button type="button" className="button button--primary" onClick={() => openTaskEditor('create')}>+ Tạo công việc</button>}
+              </div>
+              <div className="project-task-filters">
+                <input
+                  type="search"
+                  aria-label="Tìm công việc trong project"
+                  placeholder="Tìm công việc..."
+                  value={projectTaskSearch}
+                  onChange={(event) => setProjectTaskSearch(event.target.value)}
+                />
+                <select
+                  aria-label="Lọc trạng thái công việc"
+                  value={projectTaskStatus}
+                  onChange={(event) => setProjectTaskStatus(event.target.value)}
+                >
+                  <option value="">Mọi trạng thái</option>
+                  {Object.entries(taskStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              </div>
+              {renderTaskForm()}
+              {renderTaskList(filteredProjectTasks)}
+            </>
+          )}
+
+          {projectTab === 'members' && (
+            <div className="content-card">
+              {canManageGroup && remainingGroupMembers.length > 0 && (
+                <div className="project-member-add">
+                  <select aria-label="Thêm thành viên vào project" defaultValue="" onChange={(event) => { if (event.target.value) void addProjectMember(event.target.value); event.target.value = '' }}>
+                    <option value="">Chọn thành viên nhóm để thêm</option>
+                    {remainingGroupMembers.map((member) => <option key={member.id} value={member.id}>{member.display_name || member.email} · {member.email}</option>)}
+                  </select>
+                </div>
+              )}
+              {projectMembers.length === 0 ? <p className="empty-state-copy">Project chưa có thành viên.</p> : (
+                <ul className="group-list">
+                  {projectMembers.map((member) => (
+                    <li key={member.id} className="group-list-item">
+                      <div><strong>{member.display_name || member.email}</strong><small>{member.email} · {member.role === 'admin' ? 'Project Admin' : 'Member'}</small></div>
+                      {canManageGroup && <button type="button" className="button button--secondary button--small" onClick={() => void removeProjectMember(member)}>Gỡ</button>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {projectTab === 'activity' && (
+            <div className="content-card">{renderActivityList(activities)}</div>
+          )}
+        </div>
+        {commentTask && renderCommentsPanel()}
+        {toast && <div className="task-toast" role="status" aria-live="polite">{toast}</div>}
+      </main>
     )
   }
 
@@ -1333,6 +1481,10 @@ export default function GroupManagement({
     )
   }
 
+  if (selectedProject) {
+    return renderProjectDetail()
+  }
+
   return (
     <main className="tasks-main">
       <header className="tasks-topbar">
@@ -1344,7 +1496,7 @@ export default function GroupManagement({
           <strong>{groupDetail.name}</strong>
         </div>
         <div className="topbar-actions">
-          <button className="button button--secondary" type="button" onClick={() => setSelectedGroupId(null)}>
+          <button className="button button--secondary" type="button" onClick={returnToGroupList}>
             Quay lại danh sách
           </button>
         </div>
@@ -1487,9 +1639,68 @@ export default function GroupManagement({
         )}
 
         {tab === 'members' && (
-          <div className="content-card">
-            {renderMemberTable()}
-          </div>
+          <>
+            <div className="content-card">
+              <h3>Thành viên hiện tại</h3>
+              {renderMemberTable()}
+            </div>
+            {canManageGroup && (
+              <div className="group-section-grid group-section-grid--members">
+                <div className="content-card">
+                  <h3>Quản lý lời mời</h3>
+                  <form onSubmit={(event) => void handleSendInvitation(event)} className="invite-form">
+                    <div className="invite-row">
+                      <input
+                        type="email"
+                        placeholder="email@domain.com"
+                        value={inviteForm.email}
+                        onChange={(event) => setInviteForm((current) => ({ ...current, email: event.target.value }))}
+                      />
+                      <select
+                        value={inviteForm.role}
+                        onChange={(event) => setInviteForm((current) => ({ ...current, role: event.target.value as GroupSummary['role'] }))}
+                      >
+                        <option value="member">Member</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                    </div>
+                    <button className="button button--primary" type="submit" disabled={sendingInvite}>
+                      {sendingInvite ? 'Đang gửi…' : 'Gửi lời mời'}
+                    </button>
+                  </form>
+                  {inviteUrl && (
+                    <div className="invitation-link">
+                      <label htmlFor="group-invitation-link">Liên kết mời (có hiệu lực 7 ngày)</label>
+                      <div>
+                        <input id="group-invitation-link" readOnly value={inviteUrl} onFocus={(event) => event.currentTarget.select()} />
+                        <button type="button" className="button button--secondary button--small" onClick={() => void copyInvitationLink()}>Sao chép</button>
+                      </div>
+                    </div>
+                  )}
+                  {invitations.length === 0 ? (
+                    <p className="empty-state-copy">Chưa có lời mời nào đang chờ.</p>
+                  ) : (
+                    <ul className="group-list compact-list">
+                      {invitations.map((invitation) => (
+                        <li key={invitation.id} className="group-list-item">
+                          <div>
+                            <strong>{invitation.email}</strong>
+                            <small>
+                              {roleLabel(invitation.role)} · Người gửi {invitation.inviter_name} · Gửi {formatDateTime(invitation.created_at)} · Hết hạn {formatDateTime(invitation.expires_at)}
+                            </small>
+                          </div>
+                          <div className="group-action-list">
+                            <span className="pill">{new Date(invitation.expires_at).getTime() <= renderTime ? 'Đã hết hạn' : 'Đang chờ'}</span>
+                            <button type="button" className="button button--secondary button--small" onClick={() => void revokeInvitation(invitation)}>Thu hồi</button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
         )}
 
         {tab === 'activity' && (
@@ -1500,57 +1711,6 @@ export default function GroupManagement({
 
         {canManageGroup && (
           <div className="group-section-grid">
-            <div className="content-card">
-              <h3>Quản lý lời mời</h3>
-              <form onSubmit={(event) => void handleSendInvitation(event)} className="invite-form">
-                <div className="invite-row">
-                  <input
-                    type="email"
-                    placeholder="email@domain.com"
-                    value={inviteForm.email}
-                    onChange={(event) => setInviteForm((current) => ({ ...current, email: event.target.value }))}
-                  />
-                  <select
-                    value={inviteForm.role}
-                    onChange={(event) => setInviteForm((current) => ({ ...current, role: event.target.value as GroupSummary['role'] }))}
-                  >
-                    <option value="member">Member</option>
-                    <option value="admin">Admin</option>
-                  </select>
-                </div>
-                <button className="button button--primary" type="submit" disabled={sendingInvite}>
-                  {sendingInvite ? 'Đang gửi…' : 'Gửi lời mời'}
-                </button>
-              </form>
-              {inviteUrl && (
-                <div className="invitation-link">
-                  <label htmlFor="group-invitation-link">Liên kết mời (có hiệu lực 7 ngày)</label>
-                  <div>
-                    <input id="group-invitation-link" readOnly value={inviteUrl} onFocus={(event) => event.currentTarget.select()} />
-                    <button type="button" className="button button--secondary button--small" onClick={() => void copyInvitationLink()}>Sao chép</button>
-                  </div>
-                </div>
-              )}
-              {invitations.length === 0 ? (
-                <p className="empty-state-copy">Chưa có lời mời nào đang chờ.</p>
-              ) : (
-                <ul className="group-list compact-list">
-                  {invitations.map((invitation) => (
-                    <li key={invitation.id} className="group-list-item">
-                      <div>
-                        <strong>{invitation.email}</strong>
-                        <small>{roleLabel(invitation.role)} · Gửi {formatDateTime(invitation.created_at)} · Hết hạn {formatDateTime(invitation.expires_at)}</small>
-                      </div>
-                      <div className="group-action-list">
-                        <span className="pill">{new Date(invitation.expires_at).getTime() <= renderTime ? 'Đã hết hạn' : 'Đang chờ'}</span>
-                        <button type="button" className="button button--secondary button--small" onClick={() => void revokeInvitation(invitation)}>Thu hồi</button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-
             <div className="content-card">
               <h3>Thao tác nhóm</h3>
               <div className="group-action-list">

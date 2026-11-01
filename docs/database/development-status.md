@@ -6,6 +6,8 @@ Ngày 2026-10-27, schema đã được kiểm tra trực tiếp trên PostgreSQL
 
 Migration ban đầu `20261023000100_initial_schema` được giữ nguyên. Bảy migration tiếp theo đều đã được ghi nhận trong `pgmigrations`.
 
+Các migration bổ sung sau lần xác minh schema gồm `20261030000100_task_start_tracking`, `20261031000100_task_assignment_status`, `20261031000200_project_lifecycle`, `20261031000300_group_invitation_responses` và `20261101000100_group_invitation_notifications`. Migration cuối được tạo để liên kết notification với invitation và lưu trạng thái đã xử lý; chưa xác minh nó đã được áp dụng trên PostgreSQL.
+
 ## Danh sách bảng và trạng thái
 
 | Bảng | Trạng thái schema | Ghi chú |
@@ -14,7 +16,7 @@ Migration ban đầu `20261023000100_initial_schema` được giữ nguyên. B�
 | `user_settings` | Đã triển khai | Cài đặt locale, timezone, tuần và theme |
 | `groups` | Đã mở rộng | Có archive; owner hiện hành được quản lý qua membership |
 | `group_memberships` | Đã mở rộng | Có `left_at`; deferred trigger yêu cầu đúng một owner còn hoạt động |
-| `group_invitations` | Đã triển khai | Token hash, hạn dùng, trạng thái accept/revoke, chỉ inviter đang hoạt động |
+| `group_invitations` | Đã triển khai | Token hash, hạn dùng, accept/decline/revoke; invitation là nguồn trạng thái chính |
 | `projects` | Đã mở rộng | Hỗ trợ scope cá nhân hoặc group, có CHECK loại trừ nhau |
 | `project_memberships` | Đã triển khai | Quyền project explicit; rời group sẽ thu hồi quyền hiện hành |
 | `tasks` | Đã mở rộng | Có owner cá nhân, group scope, project tùy chọn; cột legacy assignee vẫn giữ |
@@ -27,7 +29,7 @@ Migration ban đầu `20261023000100_initial_schema` được giữ nguyên. B�
 | `task_comments` | Đã triển khai | Comment, sửa/xóa mềm |
 | `attachments` | Đã triển khai | Chỉ metadata và storage key; không chứa file binary |
 | `activity_logs` | Đã triển khai | Log scope cá nhân/group; ghi sự kiện thành viên rời và assignment kết thúc |
-| `notifications` | Đã triển khai | Inbox, trạng thái đọc và hạn lưu |
+| `notifications` | Đã triển khai | Inbox; invitation reference unique; read và processed là hai trạng thái riêng |
 | `notification_preferences` | Đã triển khai | Tùy chọn theo event và channel |
 | `password_reset_tokens` | Đã triển khai | Lưu token hash và thời hạn |
 | `email_verification_tokens` | Đã triển khai | Lưu token hash và thời hạn |
@@ -45,6 +47,7 @@ Migration ban đầu `20261023000100_initial_schema` được giữ nguyên. B�
 | `20261027000500_task_organization` | Labels, dependencies và checklist |
 | `20261027000600_task_collaboration_and_activity` | Comments, attachment metadata và activity |
 | `20261027000700_notifications` | Notifications và preferences |
+| `20261101000100_group_invitation_notifications` | Liên kết notification với invitation và trạng thái xử lý; chưa xác minh áp dụng |
 
 ## Những thay đổi quan trọng và giới hạn
 
@@ -52,10 +55,11 @@ Migration ban đầu `20261023000100_initial_schema` được giữ nguyên. B�
 - Task cá nhân yêu cầu `owner_user_id = created_by_user_id`, không thuộc group và không dùng cột assignee legacy. Task group phải có group và không có personal owner; `project_id` có thể NULL và FK composite giữ đúng scope.
 - `task_assignees` dùng `id` riêng để giữ nhiều giai đoạn phân công cho cùng user/task. `assigned_at` và `assigned_by_user_id` nullable để không bịa lịch sử; `recorded_at` ghi thời điểm row được lưu. Cột `tasks.assignee_user_id` và các ràng buộc legacy chưa bị xóa.
 - Khi membership rời group, trigger thu hồi project memberships, kết thúc active task assignments, revoke invitation chưa xử lý do người đó gửi và ghi activity log. Owner không thể rời trước khi chuyển quyền.
+- Notification lời mời tham chiếu `group_invitations`; acceptance/decline/revoke cập nhật trạng thái xử lý mà không đồng nhất với trạng thái đã đọc. API chỉ trả notification của session hiện tại và không trả token trong danh sách.
 - Token tables chỉ lưu `token_hash`; tính chất dùng một lần vẫn cần thao tác consume nguyên tử có điều kiện ở ứng dụng. Chưa có registration/login/reset flow.
 - Bảng attachment chỉ lưu metadata; cần storage ngoài PostgreSQL và quy trình đồng bộ xóa riêng.
-- Không có RLS. API readiness hiện kiểm tra năm bảng nền tảng; endpoint thành công không chứng minh mọi nghiệp vụ ứng dụng đã được triển khai.
-- Schema hiện diện không đồng nghĩa chức năng CRUD, phân quyền HTTP, email, upload hoặc gửi notification đã được xây dựng.
+- Không có RLS. API readiness kiểm tra các bảng cốt lõi, invitation và các cột liên kết notification; endpoint thành công không chứng minh mọi nghiệp vụ ứng dụng đã được triển khai.
+- Schema hiện diện không đồng nghĩa chức năng CRUD, phân quyền HTTP, email hoặc upload đã được xây dựng.
 
 ## Kiểm chứng
 

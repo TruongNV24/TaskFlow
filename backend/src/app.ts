@@ -9,6 +9,7 @@ import { createAuthService, type AuthService } from './auth.js'
 import { checkDatabaseReadiness, getDatabasePool } from './database.js'
 import { createVerificationEmailSender } from './email.js'
 import { createGroupRouter } from './group-routes.js'
+import { createNotificationRouter } from './notification-routes.js'
 import { createTaskRouter } from './task-routes.js'
 
 const sessionCookieName = 'taskflow.sid'
@@ -209,6 +210,10 @@ export function createApp(options: AppOptions = {}) {
         emailConfigured: email.configured,
         sendInvitationEmail: email.invitationSender.send,
       }),
+    )
+    app.use(
+      '/api/notifications',
+      createNotificationRouter(pool, authService, cookieOptions),
     )
     app.use(
       '/api/tasks',

@@ -1,12 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import GroupManagement from './GroupManagement.js'
-import GroupInvitations from './GroupInvitations.js'
+import NotificationCenter from './NotificationCenter.js'
 import './Tasks.css'
 
 interface User {
   id: string
   email: string
   displayName: string
+}
+
+function getGroupRoute(pathname: string): { groupId: string; projectId?: string } | null {
+  const projectMatch = pathname.match(/^\/groups\/([^/]+)\/projects\/([^/]+)\/?$/)
+  if (projectMatch?.[1] && projectMatch[2]) {
+    return { groupId: projectMatch[1], projectId: projectMatch[2] }
+  }
+  const groupMatch = pathname.match(/^\/groups\/([^/]+)\/?$/)
+  return groupMatch?.[1] ? { groupId: groupMatch[1] } : null
 }
 
 interface TaskLabel {
@@ -497,11 +506,21 @@ export default function MyTasks({
   const [archivingTask, setArchivingTask] = useState<Task | null>(null)
   const [archiveBusy, setArchiveBusy] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
-  const [selectedNav, setSelectedNav] = useState<'dashboard' | 'tasks' | 'groups' | 'invitations' | 'projects' | 'notifications' | 'settings'>(
-    window.location.pathname === '/invite/group' ? 'invitations' : 'tasks',
+  const [selectedNav, setSelectedNav] = useState<'dashboard' | 'tasks' | 'groups' | 'projects' | 'notifications' | 'settings'>(
+    window.location.pathname === '/invite/group'
+      ? 'notifications'
+      : window.location.pathname === '/groups' || getGroupRoute(window.location.pathname)
+        ? 'groups'
+        : 'tasks',
   )
-  const [pendingInviteCount, setPendingInviteCount] = useState(0)
-  const [groupToOpen, setGroupToOpen] = useState<string | null>(null)
+  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0)
+  const [groupToOpen, setGroupToOpen] = useState<string | null>(
+    () => getGroupRoute(window.location.pathname)?.groupId ?? null,
+  )
+  const [projectToOpen, setProjectToOpen] = useState<string | null>(
+    () => getGroupRoute(window.location.pathname)?.projectId ?? null,
+  )
+  const [groupNavigationKey, setGroupNavigationKey] = useState(0)
   const [reloadKey, setReloadKey] = useState(0)
   const [updatingTaskIds, setUpdatingTaskIds] = useState<string[]>([])
   const updatingTaskIdsRef = useRef(new Set<string>())
@@ -521,27 +540,56 @@ export default function MyTasks({
   const loadError =
     loadErrorState?.queryKey === queryKey ? loadErrorState.message : ''
 
-  const updatePendingInviteCount = useCallback((count: number) => {
-    setPendingInviteCount(count)
+  const updateUnreadNotificationCount = useCallback((count: number) => {
+    setUnreadNotificationCount(count)
   }, [])
 
   const openInvitedGroup = useCallback((groupId: string) => {
     setGroupToOpen(groupId)
+    setProjectToOpen(null)
+    setGroupNavigationKey((key) => key + 1)
     setSelectedNav('groups')
+    window.history.pushState({}, '', `/groups/${encodeURIComponent(groupId)}`)
   }, [])
 
   useEffect(() => {
+    function handlePopState() {
+      const route = getGroupRoute(window.location.pathname)
+      if (route) {
+        if (selectedNav !== 'groups') {
+          setGroupToOpen(route.groupId)
+          setProjectToOpen(route.projectId ?? null)
+          setSelectedNav('groups')
+        }
+      } else if (window.location.pathname === '/groups') {
+        setSelectedNav('groups')
+        setGroupToOpen(null)
+        setProjectToOpen(null)
+      } else if (window.location.pathname === '/invite/group') {
+        setSelectedNav('notifications')
+      } else if (selectedNav === 'groups') {
+        setGroupToOpen(null)
+        setProjectToOpen(null)
+        setSelectedNav('tasks')
+      }
+    }
+
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [selectedNav])
+
+  useEffect(() => {
     let active = true
-    void fetch('/api/groups/invitations/received', { credentials: 'include' })
+    void fetch('/api/notifications', { credentials: 'include' })
       .then(async (response) => {
         if (!response.ok) {
-          throw new Error(await readApiError(response, 'Không thể tải số lời mời đang chờ.'))
+          throw new Error(await readApiError(response, 'Không thể tải số thông báo chưa đọc.'))
         }
-        const result: { invitations: unknown[] } = await response.json()
-        if (active) setPendingInviteCount(result.invitations.length)
+        const result: { unreadCount: number } = await response.json()
+        if (active) setUnreadNotificationCount(result.unreadCount)
       })
       .catch((error: unknown) => {
-        console.error(getErrorMessage(error, 'Không thể tải số lời mời đang chờ.'))
+        console.error(getErrorMessage(error, 'Không thể tải số thông báo chưa đọc.'))
       })
     return () => {
       active = false
@@ -731,7 +779,6 @@ export default function MyTasks({
     { key: 'dashboard' as const, label: 'Dashboard', icon: 'grid' as const, active: selectedNav === 'dashboard' },
     { key: 'tasks' as const, label: 'Công việc của tôi', icon: 'check' as const, active: selectedNav === 'tasks' },
     { key: 'groups' as const, label: 'Nhóm', icon: 'users' as const, active: selectedNav === 'groups' },
-    { key: 'invitations' as const, label: 'Lời mời', icon: 'bell' as const, active: selectedNav === 'invitations' },
     { key: 'projects' as const, label: 'Dự án', icon: 'folder' as const, active: selectedNav === 'projects' },
     { key: 'notifications' as const, label: 'Thông báo', icon: 'bell' as const, active: selectedNav === 'notifications' },
     { key: 'settings' as const, label: 'Cài đặt', icon: 'settings' as const, active: selectedNav === 'settings' },
@@ -1056,23 +1103,28 @@ export default function MyTasks({
               key={item.key}
               className={`sidebar-link${item.active ? ' sidebar-link--active' : ''}`}
               type="button"
-              disabled={['dashboard', 'projects', 'notifications', 'settings'].includes(item.key) && !item.active}
+              disabled={['dashboard', 'projects', 'settings'].includes(item.key) && !item.active}
               aria-current={item.active ? 'page' : undefined}
               title={item.active ? undefined : 'Tính năng chưa khả dụng'}
               onClick={() => {
-                if (item.key === 'tasks' || item.key === 'groups' || item.key === 'invitations') {
+                if (item.key === 'tasks' || item.key === 'groups' || item.key === 'notifications') {
                   setSelectedNav(item.key)
-                  if (item.key === 'groups') setGroupToOpen(null)
+                  if (item.key === 'groups') {
+                    setGroupToOpen(null)
+                    setProjectToOpen(null)
+                    setGroupNavigationKey((key) => key + 1)
+                    window.history.pushState({}, '', '/groups')
+                  }
                   setMobileNavOpen(false)
                 }
               }}
             >
               <Icon name={item.icon} size={19} />
               <span>{item.label}</span>
-              {item.key === 'invitations' && pendingInviteCount > 0 && (
-                <span className="invitation-count" aria-label={`${pendingInviteCount} lời mời đang chờ`}>{pendingInviteCount}</span>
+              {item.key === 'notifications' && unreadNotificationCount > 0 && (
+                <span className="invitation-count" aria-label={`${unreadNotificationCount} thông báo chưa đọc`}>{unreadNotificationCount}</span>
               )}
-              {!item.active && !['tasks', 'groups', 'invitations'].includes(item.key) && <span className="coming-soon">Sắp có</span>}
+              {!item.active && !['tasks', 'groups', 'notifications'].includes(item.key) && <span className="coming-soon">Sắp có</span>}
             </button>
           ))}
         </nav>
@@ -1098,12 +1150,21 @@ export default function MyTasks({
       </aside>
 
       {selectedNav === 'groups' ? (
-        <GroupManagement user={user} initialGroupId={groupToOpen} onBackToTasks={() => setSelectedNav('tasks')} />
-      ) : selectedNav === 'invitations' ? (
-        <GroupInvitations
-          email={user.email}
-          onCountChange={updatePendingInviteCount}
+        <GroupManagement
+          key={groupNavigationKey}
+          user={user}
+          initialGroupId={groupToOpen}
+          initialProjectId={projectToOpen}
+          onBackToTasks={() => {
+            window.history.pushState({}, '', '/')
+            setSelectedNav('tasks')
+          }}
+        />
+      ) : selectedNav === 'notifications' ? (
+        <NotificationCenter
+          onUnreadCountChange={updateUnreadNotificationCount}
           onOpenGroup={openInvitedGroup}
+          onOpenNavigation={() => setMobileNavOpen(true)}
         />
       ) : (
         renderTasksPage()

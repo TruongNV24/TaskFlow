@@ -20,6 +20,8 @@ const invitedUser: AuthenticatedUser = {
   displayName: 'Invited User',
 }
 const groupId = 'c17f8fa0-7f6b-4df2-85a4-bab57e976531'
+const projectAId = 'e17f8fa0-7f6b-4df2-85a4-bab57e976531'
+const projectBId = 'e17f8fa0-7f6b-4df2-85a4-bab57e976532'
 const frontendOrigin = 'http://localhost:5173'
 
 interface TestServer {
@@ -45,7 +47,34 @@ async function startTestServer(): Promise<TestServer> {
     release() {},
   }
   const pool = {
-    async query() {
+    async query(text: string, values: unknown[] = []) {
+      if (text.includes('SELECT role') && text.includes('FROM group_memberships')) {
+        return values[0] === groupId
+          ? { rows: [{ role: 'owner' }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('FROM projects') && text.includes('SELECT group_id')) {
+        return [projectAId, projectBId].includes(String(values[0])) && values[1] === groupId
+          ? { rows: [{ group_id: groupId }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('FROM project_memberships pm')) {
+        return { rows: [], rowCount: 0 }
+      }
+      if (text.includes('FROM tasks t')) {
+        const tasks = [
+          { id: 'task-shared', title: 'Shared task', project_id: null },
+          { id: 'task-a', title: 'Project A task', project_id: projectAId },
+          { id: 'task-b', title: 'Project B task', project_id: projectBId },
+        ]
+        const requestedProjectId = values[1]
+        const rows = tasks.filter((task) =>
+          requestedProjectId === null
+            ? task.project_id === null
+            : task.project_id === requestedProjectId,
+        )
+        return { rows, rowCount: rows.length }
+      }
       return { rows: [], rowCount: 0 }
     },
     async connect() {
@@ -137,6 +166,34 @@ describe('group API', () => {
       'COMMIT',
     ])
   })
+
+  it('keeps shared group tasks separate from each project task list', async () => {
+    const requestTasks = (query = '') =>
+      fetch(`${server.baseUrl}/api/groups/${groupId}/tasks${query}`, {
+        headers: { Cookie: server.cookie },
+      })
+
+    const sharedResponse = await requestTasks()
+    const sharedResult = await sharedResponse.json()
+    assert.equal(sharedResponse.status, 200)
+    assert.deepEqual(sharedResult.tasks.map((task: { id: string }) => task.id), ['task-shared'])
+
+    const projectAResponse = await requestTasks(`?projectId=${projectAId}`)
+    const projectAResult = await projectAResponse.json()
+    assert.equal(projectAResponse.status, 200)
+    assert.deepEqual(projectAResult.tasks.map((task: { id: string }) => task.id), ['task-a'])
+
+    const projectBResponse = await requestTasks(`?projectId=${projectBId}`)
+    const projectBResult = await projectBResponse.json()
+    assert.equal(projectBResponse.status, 200)
+    assert.deepEqual(projectBResult.tasks.map((task: { id: string }) => task.id), ['task-b'])
+
+    const wrongGroupResponse = await fetch(
+      `${server.baseUrl}/api/groups/${projectAId}/tasks?projectId=${projectBId}`,
+      { headers: { Cookie: server.cookie } },
+    )
+    assert.equal(wrongGroupResponse.status, 403)
+  })
 })
 
 interface InvitationState {
@@ -195,6 +252,7 @@ async function startInvitationServer() {
   ]
   const memberships = new Map<string, { role: string; left_at: string | null }>()
   const transactionQueries: string[] = []
+  const notificationId = 'f17f8fa0-7f6b-4df2-85a4-bab57e976531'
   const users = new Map([
     [user.id, user],
     [invitedUser.id, invitedUser],
@@ -233,6 +291,11 @@ async function startInvitationServer() {
         if (invitation) invitation.declined = true
         return { rows: [], rowCount: invitation ? 1 : 0 }
       }
+      if (text.includes('UPDATE group_invitations') && text.includes('SET revoked_at')) {
+        const invitation = invitations.find((item) => item.id === values[0])
+        if (invitation) invitation.revoked = true
+        return { rows: invitation ? [{ id: invitation.id }] : [], rowCount: invitation ? 1 : 0 }
+      }
       if (text.includes('INSERT INTO group_invitations')) {
         const created: InvitationState = {
           id: 'd17f8fa0-7f6b-4df2-85a4-bab57e976535',
@@ -262,6 +325,42 @@ async function startInvitationServer() {
   }
   const pool = {
     async query(text: string, values: unknown[] = []) {
+      if (text.includes('FROM notifications n')) {
+        const rows = String(values[0]) === invitedUser.id
+          ? [{
+              id: notificationId,
+              type: 'GROUP_INVITATION',
+              group_id: groupId,
+              target_type: 'group_invitation',
+              target_id: invitations[0]?.id,
+              payload: { title: 'Lời mời tham gia nhóm' },
+              title: 'Lời mời tham gia nhóm',
+              body: 'Group Owner đã mời bạn tham gia Platform Team.',
+              read_at: null,
+              processed_at: null,
+              created_at: '2026-10-30T00:00:00.000Z',
+              invitation_id: invitations[0]?.id,
+              invitation_status: 'PENDING',
+              group_name: 'Platform Team',
+              inviter_name: user.displayName,
+              invitation_role: 'member',
+              invitation_email: invitedUser.email,
+              invitation_expires_at: '2026-11-06T00:00:00.000Z',
+            }]
+          : []
+        return { rows, rowCount: rows.length }
+      }
+      if (text.includes('count(*)::int AS unread_count')) {
+        return {
+          rows: [{ unread_count: String(values[0]) === invitedUser.id ? 1 : 0 }],
+          rowCount: 1,
+        }
+      }
+      if (text.includes('UPDATE notifications') && text.includes('recipient_user_id = $2')) {
+        return String(values[1]) === invitedUser.id
+          ? { rows: [{ id: notificationId }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
       if (text.includes('SELECT email') && text.includes('FROM users')) {
         const foundUser = users.get(String(values[0]))
         return { rows: foundUser ? [{ email: foundUser.email }] : [], rowCount: foundUser ? 1 : 0 }
@@ -371,6 +470,7 @@ async function startInvitationServer() {
     transactionQueries,
     ownerCookie: await login(user),
     inviteeCookie: await login(invitedUser),
+    notificationId,
     close: () => new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()))
     }),
@@ -400,6 +500,44 @@ describe('group invitation API', () => {
     assert.equal(result.invitations[0].inviter_name, user.displayName)
   })
 
+  it('lists only the signed-in user notifications and prevents reading another user notification', async () => {
+    const unauthenticatedResponse = await fetch(`${server.baseUrl}/api/notifications`)
+    assert.equal(unauthenticatedResponse.status, 401)
+
+    const inviteeResponse = await fetch(`${server.baseUrl}/api/notifications`, {
+      headers: { Cookie: server.inviteeCookie },
+    })
+    const inviteeResult = await inviteeResponse.json()
+    assert.equal(inviteeResponse.status, 200)
+    assert.equal(inviteeResult.unreadCount, 1)
+    assert.equal(inviteeResult.notifications[0].type, 'GROUP_INVITATION')
+
+    const ownerResponse = await fetch(`${server.baseUrl}/api/notifications`, {
+      headers: { Cookie: server.ownerCookie },
+    })
+    const ownerResult = await ownerResponse.json()
+    assert.equal(ownerResponse.status, 200)
+    assert.equal(ownerResult.notifications.length, 0)
+
+    const deniedRead = await fetch(
+      `${server.baseUrl}/api/notifications/${server.notificationId}/read`,
+      {
+        method: 'PATCH',
+        headers: { Cookie: server.ownerCookie, Origin: frontendOrigin },
+      },
+    )
+    assert.equal(deniedRead.status, 404)
+
+    const allowedRead = await fetch(
+      `${server.baseUrl}/api/notifications/${server.notificationId}/read`,
+      {
+        method: 'PATCH',
+        headers: { Cookie: server.inviteeCookie, Origin: frontendOrigin },
+      },
+    )
+    assert.equal(allowedRead.status, 204)
+  })
+
   it('creates a time-limited invitation and returns an honest no-SMTP status with a usable link', async () => {
     const response = await fetch(`${server.baseUrl}/api/groups/${groupId}/invitations`, {
       method: 'POST',
@@ -416,6 +554,7 @@ describe('group invitation API', () => {
     assert.equal(result.emailStatus, 'not_configured')
     assert.match(result.inviteUrl, /^http:\/\/localhost:5173\/invite\/group\?token=/)
     assert.equal(result.invitation.role, 'admin')
+    assert.ok(server.transactionQueries.some((query) => query.includes('INSERT INTO notifications')))
     assert.equal('inviteToken' in result, false)
   })
 
@@ -436,6 +575,15 @@ describe('group invitation API', () => {
   })
 
   it('rejects acceptance by a different email and atomically accepts for the invitee', async () => {
+    const wrongAccountIdResponse = await fetch(
+      `${server.baseUrl}/api/groups/invitations/${server.invitations[0]?.id}/accept`,
+      {
+        method: 'POST',
+        headers: { Cookie: server.ownerCookie, Origin: frontendOrigin },
+      },
+    )
+    assert.equal(wrongAccountIdResponse.status, 403)
+
     const wrongAccountResponse = await fetch(`${server.baseUrl}/api/groups/invitations/secure-member-token/accept`, {
       method: 'POST',
       headers: { Cookie: server.ownerCookie, Origin: frontendOrigin },
@@ -455,6 +603,7 @@ describe('group invitation API', () => {
     assert.equal(server.invitations[0]?.accepted, true)
     assert.ok(server.transactionQueries.includes('COMMIT'))
     assert.ok(server.transactionQueries.some((query) => query.includes('group_invitation_accepted')))
+    assert.ok(server.transactionQueries.some((query) => query.includes('UPDATE notifications')))
 
     const repeatedResponse = await fetch(`${server.baseUrl}/api/groups/invitations/secure-member-token/accept`, {
       method: 'POST',
@@ -478,6 +627,7 @@ describe('group invitation API', () => {
     })
     assert.equal(response.status, 200)
     assert.equal(server.invitations[1]?.declined, true)
+    assert.ok(server.transactionQueries.some((query) => query.includes('UPDATE notifications')))
   })
 
   it('rejects expired links and lets only group managers revoke pending invitations', async () => {
@@ -501,5 +651,14 @@ describe('group invitation API', () => {
     })
     assert.equal(response.status, 204)
     assert.equal(server.invitations[2]?.revoked, true)
+
+    const acceptRevoked = await fetch(
+      `${server.baseUrl}/api/groups/invitations/${invitationId}/accept`,
+      {
+        method: 'POST',
+        headers: { Cookie: server.inviteeCookie, Origin: frontendOrigin },
+      },
+    )
+    assert.equal(acceptRevoked.status, 400)
   })
 })
