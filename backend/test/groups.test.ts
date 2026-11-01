@@ -196,6 +196,369 @@ describe('group API', () => {
   })
 })
 
+async function startTaskAuthorizationServer() {
+  const users: AuthenticatedUser[] = [
+    { id: user.id, email: user.email, displayName: user.displayName },
+    {
+      id: invitedUser.id,
+      email: invitedUser.email,
+      displayName: invitedUser.displayName,
+    },
+    {
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976533',
+      email: 'project-admin@example.test',
+      displayName: 'Project Admin',
+    },
+    {
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976534',
+      email: 'other-member@example.test',
+      displayName: 'Other Member',
+    },
+    {
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976535',
+      email: 'target@example.test',
+      displayName: 'Target Member',
+    },
+  ]
+  const groupRoles = new Map([
+    [user.id, 'owner'],
+    [invitedUser.id, 'member'],
+    [users[2]!.id, 'member'],
+    [users[3]!.id, 'member'],
+    [users[4]!.id, 'member'],
+  ])
+  const projectRoles = new Map([
+    [invitedUser.id, 'member'],
+    [users[2]!.id, 'admin'],
+    [users[4]!.id, 'member'],
+  ])
+  const activeAssignees = new Set([invitedUser.id])
+  const assignmentStatuses = new Map<string, string>([[invitedUser.id, 'assigned']])
+  const taskUpdates: Array<{ text: string; values: unknown[] }> = []
+  const transactionQueries: string[] = []
+  const client = {
+    async query(text: string, values: unknown[] = []) {
+      transactionQueries.push(text)
+      if (text.includes('SELECT user_id FROM task_assignees')) {
+        return {
+          rows: [...activeAssignees].map((userId) => ({ user_id: userId })),
+          rowCount: activeAssignees.size,
+        }
+      }
+      if (text.includes('UPDATE task_assignees')) {
+        activeAssignees.delete(String(values[1]))
+        return { rows: [], rowCount: 1 }
+      }
+      if (text.includes('INSERT INTO task_assignees')) {
+        activeAssignees.add(String(values[2]))
+        assignmentStatuses.set(String(values[2]), 'assigned')
+        return { rows: [], rowCount: 1 }
+      }
+      return { rows: [], rowCount: 1 }
+    },
+    release() {},
+  }
+  const pool = {
+    async query(text: string, values: unknown[] = []) {
+      if (text.includes('FROM group_memberships') && text.includes('SELECT role')) {
+        const role = values[0] === groupId ? groupRoles.get(String(values[1])) : undefined
+        return role ? { rows: [{ role }], rowCount: 1 } : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('FROM tasks') &&
+        values[0] === 'f17f8fa0-7f6b-4df2-85a4-bab57e976531' &&
+        values[1] === groupId) {
+        return {
+          rows: [{
+            id: 'f17f8fa0-7f6b-4df2-85a4-bab57e976531',
+            title: 'Authorization test task',
+            status: 'todo',
+            priority: 'medium',
+            due_at: null,
+            group_id: groupId,
+            project_id: projectAId,
+          }],
+          rowCount: 1,
+        }
+      }
+      if (text.includes('FROM project_memberships pm')) {
+        const role = projectRoles.get(String(values[1]))
+        return role
+          ? { rows: [{ group_id: groupId, role }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('FROM project_memberships') && text.includes('SELECT 1')) {
+        return projectRoles.has(String(values[2]))
+          ? { rows: [{ '?column?': 1 }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('UPDATE tasks')) {
+        taskUpdates.push({ text, values })
+        return {
+          rows: [{
+            id: String(values[0]),
+            title: String(values[2]),
+            status: 'todo',
+            priority: String(values[4]),
+            start_date: null,
+            started_at: null,
+            due_at: null,
+          }],
+          rowCount: 1,
+        }
+      }
+      if (text.includes('UPDATE task_assignees')) {
+        const targetUserId = String(values[1])
+        if (!activeAssignees.has(targetUserId)) {
+          return { rows: [], rowCount: 0 }
+        }
+        assignmentStatuses.set(targetUserId, String(values[3]))
+        return {
+          rows: [{
+            task_id: 'f17f8fa0-7f6b-4df2-85a4-bab57e976531',
+            user_id: targetUserId,
+            status: String(values[3]),
+          }],
+          rowCount: 1,
+        }
+      }
+      return { rows: [], rowCount: 0 }
+    },
+    async connect() {
+      return client
+    },
+  } as unknown as Pool
+
+  const authService: AuthService = {
+    async authenticate(email, password) {
+      return password === 'test-password'
+        ? users.find((candidate) => candidate.email === email) ?? null
+        : null
+    },
+    async findActiveUser(userId) {
+      return users.find((candidate) => candidate.id === userId) ?? null
+    },
+    async register() {
+      return { status: 'created' }
+    },
+    async verifyEmail() {
+      return false
+    },
+  }
+  const app = createApp({
+    environment: {
+      NODE_ENV: 'test',
+      SESSION_SECRET: 'test-session-secret-with-more-than-thirty-two-bytes',
+      FRONTEND_ORIGIN: frontendOrigin,
+    },
+    authService,
+    pool,
+    sessionStore: new session.MemoryStore(),
+  })
+
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address() as AddressInfo
+  const baseUrl = `http://127.0.0.1:${address.port}`
+  const cookies = new Map<string, string>()
+  for (const candidate of users) {
+    const login = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        Origin: frontendOrigin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ email: candidate.email, password: 'test-password' }),
+    })
+    assert.equal(login.status, 200)
+    const cookie = login.headers.get('set-cookie')?.split(';')[0]
+    assert.ok(cookie)
+    cookies.set(candidate.id, cookie)
+  }
+
+  return {
+    baseUrl,
+    cookies,
+    activeAssignees,
+    assignmentStatuses,
+    taskUpdates,
+    transactionQueries,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()))
+      }),
+  }
+}
+
+describe('group task assignment permissions', () => {
+  let server: Awaited<ReturnType<typeof startTaskAuthorizationServer>>
+  const taskId = 'f17f8fa0-7f6b-4df2-85a4-bab57e976531'
+  const projectAdminId = 'b17f8fa0-7f6b-4df2-85a4-bab57e976533'
+  const otherMemberId = 'b17f8fa0-7f6b-4df2-85a4-bab57e976534'
+  const targetId = 'b17f8fa0-7f6b-4df2-85a4-bab57e976535'
+
+  before(async () => {
+    server = await startTaskAuthorizationServer()
+  })
+
+  after(async () => {
+    await server.close()
+  })
+
+  function requestAs(userId: string, path: string, init: RequestInit = {}) {
+    return fetch(`${server.baseUrl}${path}`, {
+      ...init,
+      headers: {
+        Cookie: server.cookies.get(userId)!,
+        Origin: frontendOrigin,
+        ...(init.headers ?? {}),
+      },
+    })
+  }
+
+  it('rejects member reassignment and changes to another member task', async () => {
+    const before = [...server.activeAssignees]
+    const reassignment = await requestAs(
+      invitedUser.id,
+      `/api/groups/${groupId}/tasks/${taskId}/assignees`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigneeUserIds: [targetId] }),
+      },
+    )
+    assert.equal(reassignment.status, 403)
+
+    const otherMemberUpdate = await requestAs(
+      invitedUser.id,
+      `/api/groups/${groupId}/tasks/${taskId}/assignees/${targetId}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'completed' }),
+      },
+    )
+    assert.equal(otherMemberUpdate.status, 403)
+
+    const overallStatusUpdate = await requestAs(
+      invitedUser.id,
+      `/api/groups/${groupId}/tasks/${taskId}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'done' }),
+      },
+    )
+    assert.equal(overallStatusUpdate.status, 403)
+    assert.deepEqual([...server.activeAssignees], before)
+  })
+
+  it('lets a member update only their own assignment status', async () => {
+    const response = await requestAs(
+      invitedUser.id,
+      `/api/groups/${groupId}/tasks/${taskId}/assignees/${invitedUser.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'in_progress' }),
+      },
+    )
+    assert.equal(response.status, 200)
+    assert.equal(server.assignmentStatuses.get(invitedUser.id), 'in_progress')
+
+    const unsupportedStatus = await requestAs(
+      invitedUser.id,
+      `/api/groups/${groupId}/tasks/${taskId}/assignees/${invitedUser.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'assigned' }),
+      },
+    )
+    assert.equal(unsupportedStatus.status, 400)
+  })
+
+  it('allows a Project Admin to edit a task without changing its assignments', async () => {
+    const response = await requestAs(
+      projectAdminId,
+      `/api/groups/${groupId}/tasks/${taskId}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Updated project task',
+          description: 'Updated details',
+          priority: 'high',
+          startDate: null,
+          dueAt: null,
+          projectId: projectAId,
+        }),
+      },
+    )
+    const result = await response.json()
+
+    assert.equal(response.status, 200)
+    assert.equal(result.task.title, 'Updated project task')
+    assert.deepEqual([...server.activeAssignees], [invitedUser.id])
+    const update = server.taskUpdates.at(-1)
+    assert.ok(update)
+    assert.match(update.text, /group_id = \$2/)
+    assert.deepEqual(update.values.slice(0, 5), [
+      taskId,
+      groupId,
+      'Updated project task',
+      'Updated details',
+      'high',
+    ])
+  })
+
+  it('allows a Project Admin, but not a Project Member, to manage project assignments', async () => {
+    const memberResponse = await requestAs(
+      invitedUser.id,
+      `/api/groups/${groupId}/tasks/${taskId}/assignees`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigneeUserIds: [targetId] }),
+      },
+    )
+    assert.equal(memberResponse.status, 403)
+
+    const adminResponse = await requestAs(
+      projectAdminId,
+      `/api/groups/${groupId}/tasks/${taskId}/assignees`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigneeUserIds: [targetId] }),
+      },
+    )
+    assert.equal(adminResponse.status, 200)
+    assert.deepEqual([...server.activeAssignees], [targetId])
+
+    const directStatusUpdate = await requestAs(
+      projectAdminId,
+      `/api/groups/${groupId}/tasks/${taskId}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'done' }),
+      },
+    )
+    assert.equal(directStatusUpdate.status, 400)
+
+    const noProjectAccessResponse = await requestAs(
+      otherMemberId,
+      `/api/groups/${groupId}/tasks/${taskId}/assignees`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigneeUserIds: [] }),
+      },
+    )
+    assert.equal(noProjectAccessResponse.status, 403)
+  })
+})
+
 interface InvitationState {
   id: string
   token: string

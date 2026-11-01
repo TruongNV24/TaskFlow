@@ -1504,6 +1504,22 @@
   gap: 12px;
 }
 
+.group-task-sections {
+  display: grid;
+  gap: 24px;
+}
+
+.group-task-section {
+  display: grid;
+  gap: 11px;
+}
+
+.group-task-section > h2 {
+  margin: 0;
+  color: #344139;
+  font-size: 15px;
+}
+
 .group-task-card {
   min-width: 0;
   padding: 17px 19px;
@@ -1512,11 +1528,59 @@
   background: #fff;
 }
 
+.group-task-card--completed .group-task-heading h3 {
+  color: #8c958e;
+  text-decoration: line-through;
+}
+
 .group-task-heading {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 15px;
+}
+
+.group-task-title {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.group-task-children {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  margin-left: 12px;
+  border-left: 1px solid #e6eae6;
+}
+
+.group-task-children > .group-task-card {
+  border-left: 3px solid #b8d2c2;
+}
+
+.task-tree-toggle,
+.task-tree-spacer {
+  display: grid;
+  width: 20px;
+  height: 22px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: #78827b;
+  font: inherit;
+  font-size: 10px;
+}
+
+.task-tree-toggle {
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.task-tree-toggle:hover {
+  background: #edf5f0;
+  color: #286b55;
 }
 
 .group-task-heading h3,
@@ -1568,6 +1632,17 @@
   min-height: 30px;
 }
 
+.task-assignee-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.task-assignee-actions .task-status-action {
+  min-height: 30px;
+}
+
 .task-status--done {
   background: #e9f4ed;
   color: #28714e;
@@ -1585,6 +1660,87 @@
 
 .group-task-card .group-action-list {
   margin-top: 14px;
+}
+
+.personal-project-create,
+.personal-project-task-form {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 20px;
+  padding: 16px;
+  border: 1px solid #e6eae6;
+  border-radius: 11px;
+  background: #fff;
+}
+
+.personal-project-create {
+  grid-template-columns: minmax(150px, 1fr) minmax(180px, 2fr) auto;
+}
+
+.personal-project-task-form > label {
+  color: #526057;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.personal-project-task-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.personal-project-create input,
+.personal-project-task-fields input {
+  min-width: 0;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid #dfe5e0;
+  border-radius: 7px;
+  color: #344139;
+  font: inherit;
+  font-size: 12px;
+}
+
+.personal-project-task-fields input {
+  flex: 1 1 180px;
+}
+
+.personal-project-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 13px;
+}
+
+.personal-project-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 18px;
+  border: 1px solid #e6eae6;
+  border-radius: 11px;
+  background: #fff;
+  color: #78827b;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+
+.personal-project-card:hover {
+  border-color: #aac8b8;
+  box-shadow: 0 5px 16px rgb(26 39 31 / 6%);
+}
+
+.personal-project-card strong {
+  color: #344139;
+  font-size: 15px;
+}
+
+.personal-project-card .section-eyebrow {
+  margin: 0;
 }
 
 .task-comments-backdrop {
@@ -2120,6 +2276,22 @@
 }
 
 @media (max-width: 680px) {
+  .personal-project-create {
+    grid-template-columns: 1fr;
+  }
+
+  .personal-project-task-fields {
+    flex-direction: column;
+  }
+
+  .personal-project-task-fields > * {
+    width: 100%;
+  }
+
+  .group-task-children {
+    padding-left: 8px !important;
+  }
+
   .group-dashboard-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0;

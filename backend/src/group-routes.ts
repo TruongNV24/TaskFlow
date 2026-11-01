@@ -8,6 +8,8 @@ import { createRequireAuth } from './auth-routes.js'
 const groupRoles = ['owner', 'admin', 'member'] as const
 const projectRoles = ['admin', 'member'] as const
 const taskAssignmentStatuses = ['assigned', 'in_progress', 'completed', 'blocked'] as const
+const uuidPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 type GroupRole = (typeof groupRoles)[number]
 type ProjectRole = (typeof projectRoles)[number]
@@ -162,6 +164,7 @@ function isValidTaskInput(body: unknown, requireTitle = true): body is {
   startDate?: string | null
   dueAt?: string | null
   projectId?: string | null
+  parentTaskId?: string | null
   assigneeUserIds?: string[]
 } {
   if (!isRecord(body)) {
@@ -227,6 +230,14 @@ function isValidTaskInput(body: unknown, requireTitle = true): body is {
   }
 
   if (
+    'parentTaskId' in body &&
+    body.parentTaskId !== null &&
+    (typeof body.parentTaskId !== 'string' || !uuidPattern.test(body.parentTaskId))
+  ) {
+    return false
+  }
+
+  if (
     'assigneeUserIds' in body &&
     body.assigneeUserIds !== undefined &&
     (!Array.isArray(body.assigneeUserIds) ||
@@ -242,8 +253,17 @@ function isValidUserRole(value: unknown): value is GroupRole {
   return typeof value === 'string' && groupRoles.includes(value as GroupRole)
 }
 
-function isValidAssignmentStatus(value: unknown): value is AssignmentStatus {
-  return typeof value === 'string' && taskAssignmentStatuses.includes(value as AssignmentStatus)
+function isValidAssignmentUpdateStatus(
+  value: unknown,
+): value is 'in_progress' | 'completed' {
+  return value === 'in_progress' || value === 'completed'
+}
+
+function canManageTaskAssignments(
+  groupRole: GroupRole,
+  projectRole: ProjectRole | null,
+): boolean {
+  return groupRole === 'owner' || groupRole === 'admin' || projectRole === 'admin'
 }
 
 export function createGroupRouter(
@@ -1491,7 +1511,12 @@ export function createGroupRouter(
          SELECT count(*)::integer AS task_total,
            count(*) FILTER (WHERE t.status = 'done')::integer AS task_completed
          FROM tasks t
-         WHERE t.project_id = p.id AND t.archived_at IS NULL
+         WHERE t.project_id = p.id
+           AND t.archived_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM tasks child
+             WHERE child.parent_task_id = t.id AND child.archived_at IS NULL
+           )
        ) counts
        WHERE p.group_id = $1
          AND p.archived_at IS NULL
@@ -1661,7 +1686,12 @@ export function createGroupRouter(
          SELECT count(*)::integer AS task_total,
            count(*) FILTER (WHERE t.status = 'done')::integer AS task_completed
          FROM tasks t
-         WHERE t.project_id = p.id AND t.archived_at IS NULL
+         WHERE t.project_id = p.id
+           AND t.archived_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM tasks child
+             WHERE child.parent_task_id = t.id AND child.archived_at IS NULL
+           )
        ) counts
        WHERE p.id = $1 AND p.group_id = $3 AND p.archived_at IS NULL
          AND (
@@ -2103,6 +2133,8 @@ export function createGroupRouter(
       created_by_user_id: string
       creator_name: string
       project_id: string | null
+      parent_task_id: string | null
+      child_count: number
       created_at: string
       updated_at: string
       assignees: Array<{
@@ -2115,7 +2147,10 @@ export function createGroupRouter(
     }>(
       `SELECT t.id, t.title, t.description, t.status, t.priority, t.start_date,
          t.started_at, t.due_at, t.created_by_user_id,
-         creator.display_name AS creator_name, t.project_id, t.created_at, t.updated_at,
+         creator.display_name AS creator_name, t.project_id, t.parent_task_id,
+         t.created_at, t.updated_at,
+         (SELECT count(*)::integer FROM tasks child
+          WHERE child.parent_task_id = t.id AND child.archived_at IS NULL) AS child_count,
          COALESCE((
            SELECT json_agg(json_build_object(
              'id', u.id,
@@ -2133,7 +2168,7 @@ export function createGroupRouter(
        WHERE t.group_id = $1
          AND t.archived_at IS NULL
          AND (($2::uuid IS NULL AND t.project_id IS NULL) OR t.project_id = $2::uuid)
-       ORDER BY t.updated_at DESC`,
+       ORDER BY t.parent_task_id NULLS FIRST, t.created_at`,
       [groupId, projectId ?? null],
     )
 
@@ -2159,10 +2194,10 @@ export function createGroupRouter(
       return
     }
     const membership = await getGroupMembership(pool, groupId, userId)
-    if (!membership || !['owner', 'admin'].includes(membership.role)) {
+    if (!membership) {
       response.status(403).json({
         error: 'forbidden',
-        message: 'Bạn không có quyền tạo công việc nhóm.',
+        message: 'Bạn không thuộc nhóm này.',
       })
       return
     }
@@ -2182,9 +2217,11 @@ export function createGroupRouter(
       startDate,
       dueAt,
       projectId,
+      parentTaskId,
       assigneeUserIds,
     } = request.body
     const uniqueAssignees = [...new Set(assigneeUserIds ?? [])]
+    let projectRole: ProjectRole | null = null
     if (projectId) {
       const projectScope = await pool.query<{ id: string }>(
         `SELECT id FROM projects
@@ -2198,6 +2235,37 @@ export function createGroupRouter(
         })
         return
       }
+      const projectAccess = await getProjectAccess(pool, projectId, userId)
+      projectRole = projectAccess?.group_id === groupId ? projectAccess.role : null
+    }
+    if (parentTaskId) {
+      if (!projectId) {
+        response.status(400).json({
+          error: 'invalid_task_parent',
+          message: 'Chỉ công việc thuộc Project mới có thể có công việc con.',
+        })
+        return
+      }
+      const parentResult = await pool.query(
+        `SELECT id FROM tasks
+         WHERE id = $1 AND project_id = $2 AND group_id = $3
+           AND archived_at IS NULL`,
+        [parentTaskId, projectId, groupId],
+      )
+      if (!parentResult.rows[0]) {
+        response.status(400).json({
+          error: 'invalid_task_parent',
+          message: 'Công việc cha phải đang hoạt động trong cùng Project.',
+        })
+        return
+      }
+    }
+    if (!canManageTaskAssignments(membership.role, projectRole)) {
+      response.status(403).json({
+        error: 'forbidden',
+        message: 'Bạn không có quyền tạo công việc trong phạm vi này.',
+      })
+      return
     }
 
     for (const assigneeUserId of uniqueAssignees) {
@@ -2234,13 +2302,14 @@ export function createGroupRouter(
         priority: string
         start_date: string | null
         due_at: string | null
+        parent_task_id: string | null
       }>(
         `INSERT INTO tasks (
            title, description, status, priority, start_date, due_at,
-           created_by_user_id, group_id, project_id, owner_user_id
+           created_by_user_id, group_id, project_id, owner_user_id, parent_task_id
          )
-         VALUES ($1, $2, 'todo', $3, $4::date, $5::timestamptz, $6, $7, $8, NULL)
-         RETURNING id, title, status, priority, start_date, due_at`,
+         VALUES ($1, $2, 'todo', $3, $4::date, $5::timestamptz, $6, $7, $8, NULL, $9)
+         RETURNING id, title, status, priority, start_date, due_at, parent_task_id`,
         [
           title.trim(),
           description?.trim() || null,
@@ -2250,6 +2319,7 @@ export function createGroupRouter(
           userId,
           groupId,
           projectId ?? null,
+          parentTaskId ?? null,
         ],
       )
       const task = taskResult.rows[0]
@@ -2273,6 +2343,22 @@ export function createGroupRouter(
          VALUES ($1, $2, 'task_created', 'task', $3, $4::jsonb)`,
         [groupId, userId, task.id, JSON.stringify({ title: task.title, projectId: projectId ?? null })],
       )
+      if (uniqueAssignees.length > 0) {
+        await client.query(
+          `INSERT INTO notifications (
+             recipient_user_id, group_id, type, target_type, target_id, payload
+           )
+           SELECT u.id, $2, 'TASK_ASSIGNED', 'task', $1,
+             jsonb_build_object(
+               'title', 'Công việc mới được giao',
+               'message', 'Bạn được giao công việc "' || $3 || '".'
+             )
+           FROM users u
+           WHERE u.id = ANY($4::uuid[])
+             AND u.deleted_at IS NULL`,
+          [task.id, groupId, task.title, uniqueAssignees],
+        )
+      }
       await client.query('COMMIT')
 
       response.status(201).json({ task })
@@ -2328,7 +2414,7 @@ export function createGroupRouter(
       group_id: string
       project_id: string | null
     }>(
-      `SELECT id, title, status, priority, due_at, group_id, project_id
+      `SELECT id, title, status, priority, due_at, group_id, project_id, parent_task_id
        FROM tasks
        WHERE id = $1
          AND group_id = $2
@@ -2346,9 +2432,11 @@ export function createGroupRouter(
       return
     }
 
+    let projectRole: ProjectRole | null = null
     if (task.project_id) {
       const projectAccess = await getProjectAccess(pool, task.project_id, userId)
-      if (projectAccess?.group_id !== groupId && !['owner', 'admin'].includes(membership.role)) {
+      projectRole = projectAccess?.group_id === groupId ? projectAccess.role : null
+      if (!projectRole && !['owner', 'admin'].includes(membership.role)) {
         response.status(403).json({
           error: 'forbidden',
           message: 'Bạn không có quyền truy cập công việc thuộc project này.',
@@ -2357,10 +2445,10 @@ export function createGroupRouter(
       }
     }
 
-    if (!['owner', 'admin'].includes(membership.role)) {
+    if (!canManageTaskAssignments(membership.role, projectRole)) {
       response.status(403).json({
         error: 'forbidden',
-        message: 'Chỉ Owner/Admin mới chỉnh sửa thông tin công việc.',
+        message: 'Bạn không có quyền chỉnh sửa công việc trong phạm vi này.',
       })
       return
     }
@@ -2374,8 +2462,58 @@ export function createGroupRouter(
     }
 
     const payload = request.body
+    if (payload.status !== undefined) {
+      response.status(400).json({
+        error: 'derived_task_status',
+        message: 'Trạng thái tổng thể được tính từ trạng thái phần việc của người được giao.',
+      })
+      return
+    }
+    if ('parentTaskId' in payload) {
+      if (payload.parentTaskId === taskId) {
+        response.status(400).json({
+          error: 'invalid_task_parent',
+          message: 'Công việc không thể là cha của chính nó.',
+        })
+        return
+      }
+      if (payload.parentTaskId !== null) {
+        if (!task.project_id) {
+          response.status(400).json({
+            error: 'invalid_task_parent',
+            message: 'Chỉ công việc thuộc Project mới có thể có công việc con.',
+          })
+          return
+        }
+        const parentResult = await pool.query(
+          `WITH RECURSIVE descendants(id) AS (
+             SELECT id FROM tasks
+             WHERE parent_task_id = $1 AND archived_at IS NULL
+             UNION
+             SELECT child.id FROM tasks child
+             JOIN descendants parent ON child.parent_task_id = parent.id
+             WHERE child.archived_at IS NULL
+           )
+           SELECT parent.id
+           FROM tasks parent
+           WHERE parent.id = $2
+             AND parent.project_id = $3
+             AND parent.group_id = $4
+             AND parent.archived_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM descendants WHERE id = parent.id)`,
+          [taskId, payload.parentTaskId, task.project_id, groupId],
+        )
+        if (!parentResult.rows[0]) {
+          response.status(400).json({
+            error: 'invalid_task_parent',
+            message: 'Công việc cha phải đang hoạt động trong cùng Project và không tạo vòng lặp.',
+          })
+          return
+        }
+      }
+    }
     const updateFields: string[] = []
-    const values: Array<string | number | null> = [taskId]
+    const values: Array<string | number | null> = [taskId, groupId]
 
     if (typeof payload?.title === 'string') {
       updateFields.push(`title = $${values.length + 1}`)
@@ -2389,29 +2527,13 @@ export function createGroupRouter(
       updateFields.push(`priority = $${values.length + 1}`)
       values.push(payload.priority)
     }
+    if ('parentTaskId' in payload) {
+      updateFields.push(`parent_task_id = $${values.length + 1}`)
+      values.push(payload.parentTaskId as string | null)
+    }
     if (typeof payload?.startDate === 'string' || payload?.startDate === null) {
       updateFields.push(`start_date = $${values.length + 1}::date`)
       values.push(payload.startDate)
-    }
-    if (typeof payload?.status === 'string') {
-      if (payload.status === 'done') {
-        const assigneeResult = await pool.query<{ status: string }>(
-          `SELECT status FROM task_assignees
-           WHERE task_id = $1 AND unassigned_at IS NULL`,
-          [taskId],
-        )
-        if (assigneeResult.rows.some((item) => item.status !== 'completed')) {
-          response.status(400).json({
-            error: 'task_not_ready',
-            message: 'Chỉ hoàn thành công việc khi tất cả người được giao đã hoàn thành.',
-          })
-          return
-        }
-      }
-      updateFields.push(`status = $${values.length + 1}`)
-      values.push(payload.status)
-      updateFields.push(`started_at = CASE WHEN $${values.length} = 'in_progress' AND status <> 'in_progress' THEN now() ELSE started_at END`)
-      updateFields.push(`completed_at = CASE WHEN $${values.length} = 'done' THEN COALESCE(completed_at, now()) ELSE NULL END`)
     }
     if (typeof payload?.dueAt === 'string' || payload?.dueAt === null) {
       updateFields.push(`due_at = $${values.length + 1}`)
@@ -2434,8 +2556,16 @@ export function createGroupRouter(
          AND group_id = $2
          AND archived_at IS NULL
        RETURNING id, title, status, priority, start_date, started_at, due_at`,
-      [...values, groupId],
+      values,
     )
+
+    if (!updateResult.rows[0]) {
+      response.status(404).json({
+        error: 'task_not_found',
+        message: 'Công việc không còn tồn tại hoặc đã được lưu trữ.',
+      })
+      return
+    }
 
     response.json({ task: updateResult.rows[0] })
   }))
@@ -2495,9 +2625,11 @@ export function createGroupRouter(
       })
       return
     }
+    let projectRole: ProjectRole | null = null
     if (taskResult.rows[0].project_id) {
       const projectAccess = await getProjectAccess(pool, taskResult.rows[0].project_id, userId)
-      if (projectAccess?.group_id !== groupId && !['owner', 'admin'].includes(membership.role)) {
+      projectRole = projectAccess?.group_id === groupId ? projectAccess.role : null
+      if (!projectRole && !['owner', 'admin'].includes(membership.role)) {
         response.status(403).json({
           error: 'forbidden',
           message: 'Bạn không có quyền truy cập công việc thuộc project này.',
@@ -2505,7 +2637,7 @@ export function createGroupRouter(
         return
       }
     }
-    if (targetUserId !== userId && !['owner', 'admin'].includes(membership.role)) {
+    if (targetUserId !== userId && !canManageTaskAssignments(membership.role, projectRole)) {
       response.status(403).json({
         error: 'forbidden',
         message: 'Bạn chỉ có thể cập nhật trạng thái phần việc được giao cho mình.',
@@ -2515,7 +2647,7 @@ export function createGroupRouter(
 
     const payload = isRecord(request.body) ? request.body : undefined
     const status = getSingleQueryValue(payload?.status)
-    if (!status || !isValidAssignmentStatus(status)) {
+    if (!status || !isValidAssignmentUpdateStatus(status)) {
       response.status(400).json({
         error: 'invalid_assignment_status',
         message: 'Trạng thái người được giao không hợp lệ.',
@@ -2525,8 +2657,7 @@ export function createGroupRouter(
 
     const result = await pool.query<{ task_id: string; user_id: string; status: AssignmentStatus }>(
       `UPDATE task_assignees
-       SET status = $4,
-           completed_at = CASE WHEN $4 = 'completed' THEN COALESCE(completed_at, now()) ELSE NULL END
+       SET status = $4
        WHERE task_id = $1
          AND user_id = $2
          AND group_id = $3
@@ -2543,31 +2674,6 @@ export function createGroupRouter(
       return
     }
 
-    const remaining = await pool.query<{ status: string }>(
-      `SELECT status
-       FROM task_assignees
-       WHERE task_id = $1
-         AND unassigned_at IS NULL`,
-      [taskId],
-    )
-    if (remaining.rows.length > 0 && remaining.rows.every((item) => item.status === 'completed')) {
-      await pool.query(
-        `UPDATE tasks
-         SET status = 'done', completed_at = COALESCE(completed_at, now()), updated_at = now()
-         WHERE id = $1 AND group_id = $2 AND archived_at IS NULL`,
-        [taskId, groupId],
-      )
-    } else {
-      await pool.query(
-        `UPDATE tasks
-         SET status = CASE WHEN status = 'done' THEN 'in_progress' ELSE status END,
-             completed_at = NULL,
-             updated_at = now()
-         WHERE id = $1 AND group_id = $2 AND archived_at IS NULL`,
-        [taskId, groupId],
-      )
-    }
-
     response.json({ assignment: result.rows[0] })
   }))
 
@@ -2581,13 +2687,8 @@ export function createGroupRouter(
     }
 
     const membership = await getGroupMembership(pool, groupId, userId)
-    if (!membership || !isRecord(request.body) ||
-      !Array.isArray(request.body.assigneeUserIds) ||
-      request.body.assigneeUserIds.some((id) => typeof id !== 'string')) {
-      response.status(400).json({
-        error: 'invalid_assignees',
-        message: 'Danh sách người được giao không hợp lệ.',
-      })
+    if (!membership) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không thuộc nhóm này.' })
       return
     }
 
@@ -2601,12 +2702,27 @@ export function createGroupRouter(
       response.status(404).json({ error: 'task_not_found', message: 'Công việc không tồn tại trong nhóm.' })
       return
     }
+    let projectRole: ProjectRole | null = null
     if (task.project_id) {
       const projectAccess = await getProjectAccess(pool, task.project_id, userId)
-      if (projectAccess?.group_id !== groupId && !['owner', 'admin'].includes(membership.role)) {
+      projectRole = projectAccess?.group_id === groupId ? projectAccess.role : null
+      if (!projectRole && !['owner', 'admin'].includes(membership.role)) {
         response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền truy cập công việc thuộc project.' })
         return
       }
+    }
+    if (!canManageTaskAssignments(membership.role, projectRole)) {
+      response.status(403).json({ error: 'forbidden', message: 'Chỉ người quản lý nhóm hoặc project mới có thể thay đổi người được giao.' })
+      return
+    }
+    if (!isRecord(request.body) ||
+      !Array.isArray(request.body.assigneeUserIds) ||
+      request.body.assigneeUserIds.some((id) => typeof id !== 'string')) {
+      response.status(400).json({
+        error: 'invalid_assignees',
+        message: 'Danh sách người được giao không hợp lệ.',
+      })
+      return
     }
 
     const targetIds = [...new Set(request.body.assigneeUserIds as string[])]
@@ -2642,6 +2758,9 @@ export function createGroupRouter(
          WHERE task_id = $1 AND unassigned_at IS NULL`,
         [taskId],
       )
+      const newlyAssignedIds = targetIds.filter(
+        (targetId) => !activeResult.rows.some((row) => row.user_id === targetId),
+      )
       for (const active of activeResult.rows) {
         if (!targetIds.includes(active.user_id)) {
           await client.query(
@@ -2653,7 +2772,7 @@ export function createGroupRouter(
         }
       }
       for (const targetId of targetIds) {
-        if (!activeResult.rows.some((row) => row.user_id === targetId)) {
+        if (newlyAssignedIds.includes(targetId)) {
           await client.query(
             `INSERT INTO task_assignees (
                task_id, group_id, user_id, assigned_by_user_id, assigned_at, status
@@ -2663,37 +2782,42 @@ export function createGroupRouter(
           )
         }
       }
-      await client.query(
-        `UPDATE tasks
-         SET status = CASE
-               WHEN EXISTS (
-                 SELECT 1 FROM task_assignees
-                 WHERE task_id = $1 AND unassigned_at IS NULL
-               )
-               AND NOT EXISTS (
-                 SELECT 1 FROM task_assignees
-                 WHERE task_id = $1 AND unassigned_at IS NULL AND status <> 'completed'
-               )
-               THEN 'done'
-               WHEN status = 'done' THEN 'in_progress'
-               ELSE status
-             END,
-             completed_at = CASE
-               WHEN EXISTS (
-                 SELECT 1 FROM task_assignees
-                 WHERE task_id = $1 AND unassigned_at IS NULL
-               )
-               AND NOT EXISTS (
-                 SELECT 1 FROM task_assignees
-                 WHERE task_id = $1 AND unassigned_at IS NULL AND status <> 'completed'
-               )
-               THEN COALESCE(completed_at, now())
-               ELSE NULL
-             END,
-             updated_at = now()
-         WHERE id = $1 AND group_id = $2`,
-        [taskId, groupId],
-      )
+      if (newlyAssignedIds.length > 0) {
+        await client.query(
+          `INSERT INTO notifications (
+             recipient_user_id, group_id, type, target_type, target_id, payload
+           )
+           SELECT u.id, $2, 'TASK_ASSIGNED', 'task', $1,
+             jsonb_build_object(
+               'title', 'Công việc mới được giao',
+               'message', 'Bạn được giao công việc "' || t.title || '".'
+             )
+           FROM users u
+           JOIN tasks t ON t.id = $1
+           WHERE u.id = ANY($3::uuid[])
+             AND u.deleted_at IS NULL`,
+          [taskId, groupId, newlyAssignedIds],
+        )
+        await client.query(
+          `INSERT INTO activity_logs (
+             group_id, actor_user_id, event_type, target_type, target_id, metadata
+           )
+           VALUES ($1, $2, 'task_assignees_changed', 'task', $3, $4::jsonb)`,
+          [groupId, userId, taskId, JSON.stringify({ added_user_ids: newlyAssignedIds })],
+        )
+      }
+      const removedIds = activeResult.rows
+        .map((row) => row.user_id)
+        .filter((activeId) => !targetIds.includes(activeId))
+      if (removedIds.length > 0) {
+        await client.query(
+          `INSERT INTO activity_logs (
+             group_id, actor_user_id, event_type, target_type, target_id, metadata
+           )
+           VALUES ($1, $2, 'task_assignees_changed', 'task', $3, $4::jsonb)`,
+          [groupId, userId, taskId, JSON.stringify({ removed_user_ids: removedIds })],
+        )
+      }
       await client.query('COMMIT')
     } catch (error) {
       await client.query('ROLLBACK')
@@ -2713,20 +2837,109 @@ export function createGroupRouter(
       return
     }
     const membership = await getGroupMembership(pool, groupId, userId)
-    if (!membership || !['owner', 'admin'].includes(membership.role)) {
-      response.status(403).json({ error: 'forbidden', message: 'Chỉ Owner/Admin mới lưu trữ công việc.' })
+    if (!membership) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không thuộc nhóm này.' })
+      return
+    }
+    const taskResult = await pool.query<{ project_id: string | null }>(
+      `SELECT project_id FROM tasks
+       WHERE id = $1 AND group_id = $2 AND archived_at IS NULL`,
+      [taskId, groupId],
+    )
+    const task = taskResult.rows[0]
+    if (!task) {
+      response.status(404).json({ error: 'task_not_found', message: 'Công việc không tồn tại trong nhóm.' })
+      return
+    }
+    let projectRole: ProjectRole | null = null
+    if (task.project_id) {
+      const projectAccess = await getProjectAccess(pool, task.project_id, userId)
+      projectRole = projectAccess?.group_id === groupId ? projectAccess.role : null
+      if (!projectRole && !['owner', 'admin'].includes(membership.role)) {
+        response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền truy cập công việc thuộc project.' })
+        return
+      }
+    }
+    if (!canManageTaskAssignments(membership.role, projectRole)) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền lưu trữ công việc trong phạm vi này.' })
       return
     }
     const result = await pool.query(
-      `UPDATE tasks SET archived_at = now(), updated_at = now()
-       WHERE id = $1 AND group_id = $2 AND archived_at IS NULL
-       RETURNING id`,
+      `WITH RECURSIVE task_tree(id) AS (
+         SELECT id FROM tasks
+         WHERE id = $1 AND group_id = $2 AND archived_at IS NULL
+         UNION ALL
+         SELECT child.id
+         FROM tasks child
+         JOIN task_tree parent ON child.parent_task_id = parent.id
+         WHERE child.archived_at IS NULL
+       )
+       UPDATE tasks task
+       SET archived_at = now(), updated_at = now()
+       WHERE task.id IN (SELECT id FROM task_tree)
+       RETURNING task.id`,
       [taskId, groupId],
     )
     if (!result.rows[0]) {
       response.status(404).json({ error: 'task_not_found', message: 'Công việc không tồn tại trong nhóm.' })
       return
     }
+    response.status(204).end()
+  }))
+
+  router.post('/:groupId/tasks/:taskId/restore', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const groupId = getPathParam(request.params.groupId)
+    const taskId = getPathParam(request.params.taskId)
+    if (!userId || !groupId || !taskId) {
+      response.status(400).json({ error: 'invalid_task', message: 'Công việc không hợp lệ.' })
+      return
+    }
+
+    const membership = await getGroupMembership(pool, groupId, userId)
+    if (!membership) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không thuộc nhóm này.' })
+      return
+    }
+    const taskResult = await pool.query<{ project_id: string | null; archived_at: string }>(
+      `SELECT project_id, archived_at
+       FROM tasks WHERE id = $1 AND group_id = $2 AND archived_at IS NOT NULL`,
+      [taskId, groupId],
+    )
+    const task = taskResult.rows[0]
+    if (!task) {
+      response.status(404).json({ error: 'task_not_found', message: 'Công việc đã lưu trữ không tồn tại.' })
+      return
+    }
+    let projectRole: ProjectRole | null = null
+    if (task.project_id) {
+      const projectAccess = await getProjectAccess(pool, task.project_id, userId)
+      projectRole = projectAccess?.group_id === groupId ? projectAccess.role : null
+      if (!projectRole && !['owner', 'admin'].includes(membership.role)) {
+        response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền truy cập Project này.' })
+        return
+      }
+    }
+    if (!canManageTaskAssignments(membership.role, projectRole)) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền khôi phục công việc.' })
+      return
+    }
+
+    await pool.query(
+      `WITH RECURSIVE task_tree(id) AS (
+         SELECT id FROM tasks
+         WHERE id = $1 AND group_id = $2 AND archived_at = $3
+         UNION ALL
+         SELECT child.id
+         FROM tasks child
+         JOIN task_tree parent ON child.parent_task_id = parent.id
+         WHERE child.archived_at = $3
+       )
+       UPDATE tasks task
+       SET archived_at = NULL, updated_at = now()
+       WHERE task.id IN (SELECT id FROM task_tree)`,
+      [taskId, groupId, task.archived_at],
+    )
     response.status(204).end()
   }))
 

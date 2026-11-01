@@ -1,0 +1,447 @@
+import { useCallback, useEffect, useState } from 'react'
+
+type TaskStatus = 'todo' | 'in_progress' | 'done' | 'cancelled'
+type TaskPriority = 'low' | 'medium' | 'high' | 'urgent'
+
+interface PersonalProject {
+  id: string
+  name: string
+  description: string | null
+  status: 'active' | 'completed'
+  task_total: number
+  task_completed: number
+  progress: number | null
+}
+
+interface ProjectTask {
+  id: string
+  title: string
+  description: string | null
+  status: TaskStatus
+  priority: TaskPriority
+  parent_task_id: string | null
+  child_count: number
+  due_at: string | null
+}
+
+const statusLabels: Record<TaskStatus, string> = {
+  todo: 'Chưa bắt đầu',
+  in_progress: 'Đang thực hiện',
+  done: 'Hoàn thành',
+  cancelled: 'Đã hủy',
+}
+
+const priorityLabels: Record<TaskPriority, string> = {
+  low: 'Thấp',
+  medium: 'Bình thường',
+  high: 'Cao',
+  urgent: 'Khẩn cấp',
+}
+
+async function getApiError(response: Response, fallback: string) {
+  const result: unknown = await response.json().catch(() => null)
+  if (
+    typeof result === 'object' &&
+    result !== null &&
+    'message' in result &&
+    typeof result.message === 'string'
+  ) {
+    return result.message
+  }
+  return fallback
+}
+
+function formatDueDate(value: string | null) {
+  if (!value) return 'Không có hạn'
+  return new Intl.DateTimeFormat('vi-VN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(value))
+}
+
+export default function PersonalProjects({
+  onOpenNavigation,
+}: {
+  onOpenNavigation: () => void
+}) {
+  const [projects, setProjects] = useState<PersonalProject[]>([])
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
+  const [tasks, setTasks] = useState<ProjectTask[]>([])
+  const [projectName, setProjectName] = useState('')
+  const [projectDescription, setProjectDescription] = useState('')
+  const [taskTitle, setTaskTitle] = useState('')
+  const [taskDescription, setTaskDescription] = useState('')
+  const [taskParentId, setTaskParentId] = useState<string | null>(null)
+  const [collapsedIds, setCollapsedIds] = useState<string[]>([])
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
+  const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? null
+
+  const loadProjects = useCallback(async () => {
+    try {
+      const response = await fetch('/api/tasks/projects', { credentials: 'include' })
+      if (!response.ok) throw new Error(await getApiError(response, 'Không thể tải dự án.'))
+      const result: { projects: PersonalProject[] } = await response.json()
+      setProjects(result.projects)
+      setSelectedProjectId((current) =>
+        current && result.projects.some((project) => project.id === current)
+          ? current
+          : null,
+      )
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'Không thể tải dự án.')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void Promise.resolve().then(() => loadProjects())
+  }, [loadProjects, reloadKey])
+
+  useEffect(() => {
+    if (!selectedProjectId) {
+      return
+    }
+    const controller = new AbortController()
+    void fetch(`/api/tasks/projects/${selectedProjectId}/tasks`, {
+      credentials: 'include',
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await getApiError(response, 'Không thể tải công việc dự án.'))
+        const result: { tasks: ProjectTask[] } = await response.json()
+        if (!controller.signal.aborted) setTasks(result.tasks)
+      })
+      .catch((loadError: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(loadError instanceof Error ? loadError.message : 'Không thể tải công việc dự án.')
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    return () => controller.abort()
+  }, [selectedProjectId, reloadKey])
+
+  async function createProject(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!projectName.trim() || saving) return
+    setSaving(true)
+    setError('')
+    try {
+      const response = await fetch('/api/tasks/projects', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: projectName.trim(),
+          description: projectDescription.trim() || null,
+        }),
+      })
+      if (!response.ok) throw new Error(await getApiError(response, 'Không thể tạo dự án.'))
+      const result: { project: PersonalProject } = await response.json()
+      setProjectName('')
+      setProjectDescription('')
+      setTasks([])
+      setLoading(true)
+      setError('')
+      setSelectedProjectId(result.project.id)
+      setReloadKey((key) => key + 1)
+    } catch (createError) {
+      setError(createError instanceof Error ? createError.message : 'Không thể tạo dự án.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function createTask(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!selectedProjectId || !taskTitle.trim() || saving) return
+    setSaving(true)
+    setError('')
+    try {
+      const response = await fetch(`/api/tasks/projects/${selectedProjectId}/tasks`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: taskTitle.trim(),
+          description: taskDescription.trim() || null,
+          parentTaskId: taskParentId,
+        }),
+      })
+      if (!response.ok) throw new Error(await getApiError(response, 'Không thể tạo công việc.'))
+      setTaskTitle('')
+      setTaskDescription('')
+      setTaskParentId(null)
+      setLoading(true)
+      setReloadKey((key) => key + 1)
+    } catch (createError) {
+      setError(createError instanceof Error ? createError.message : 'Không thể tạo công việc.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function updateTaskStatus(task: ProjectTask) {
+    const nextStatus: TaskStatus =
+      task.status === 'todo' ? 'in_progress' :
+        task.status === 'in_progress' ? 'done' : 'todo'
+    setError('')
+    try {
+      const response = await fetch(`/api/tasks/${task.id}`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      })
+      if (!response.ok) throw new Error(await getApiError(response, 'Không thể cập nhật trạng thái.'))
+      setLoading(true)
+      setReloadKey((key) => key + 1)
+    } catch (updateError) {
+      setError(updateError instanceof Error ? updateError.message : 'Không thể cập nhật trạng thái.')
+    }
+  }
+
+  async function archiveTask(task: ProjectTask) {
+    if (!window.confirm(`Lưu trữ công việc "${task.title}" và các công việc con?`)) return
+    setError('')
+    try {
+      const response = await fetch(`/api/tasks/${task.id}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      })
+      if (!response.ok) throw new Error(await getApiError(response, 'Không thể lưu trữ công việc.'))
+      setLoading(true)
+      setReloadKey((key) => key + 1)
+    } catch (archiveError) {
+      setError(archiveError instanceof Error ? archiveError.message : 'Không thể lưu trữ công việc.')
+    }
+  }
+
+  const tasksById = new Map(tasks.map((task) => [task.id, task]))
+  const childrenByParent = new Map<string, ProjectTask[]>()
+  for (const task of tasks) {
+    if (task.parent_task_id && tasksById.has(task.parent_task_id)) {
+      const children = childrenByParent.get(task.parent_task_id) ?? []
+      children.push(task)
+      childrenByParent.set(task.parent_task_id, children)
+    }
+  }
+
+  function renderTask(task: ProjectTask, depth = 0): React.ReactNode {
+    const children = childrenByParent.get(task.id) ?? []
+    const isCollapsed = collapsedIds.includes(task.id)
+    return (
+      <article
+        className={`group-task-card${task.status === 'done' ? ' group-task-card--completed' : ''}`}
+        key={task.id}
+      >
+        <div className="group-task-heading">
+          <div className="group-task-title">
+            {children.length ? (
+              <button
+                type="button"
+                className="task-tree-toggle"
+                aria-label={`${isCollapsed ? 'Mở rộng' : 'Thu gọn'} ${task.title}`}
+                aria-expanded={!isCollapsed}
+                onClick={() => setCollapsedIds((current) =>
+                  isCollapsed ? current.filter((id) => id !== task.id) : [...current, task.id],
+                )}
+              >
+                {isCollapsed ? '▶' : '▼'}
+              </button>
+            ) : <span className="task-tree-spacer" aria-hidden="true">•</span>}
+            <div>
+              <h3>{task.title}</h3>
+              <p>{task.description || 'Không có mô tả'}</p>
+            </div>
+          </div>
+          <span className={`pill pill--status task-status--${task.status}`}>{statusLabels[task.status]}</span>
+        </div>
+        <div className="group-task-meta">
+          <span>Ưu tiên: {priorityLabels[task.priority]}</span>
+          <span>Hạn: {formatDueDate(task.due_at)}</span>
+          {children.length > 0 && (
+            <span>
+              Công việc con hoàn thành: {children.filter((child) => child.status === 'done').length}/{children.length}
+            </span>
+          )}
+        </div>
+        <div className="group-action-list">
+          {!children.length && (
+            <button type="button" className="button button--secondary button--small" onClick={() => void updateTaskStatus(task)}>
+              {task.status === 'todo' ? 'Bắt đầu' : task.status === 'in_progress' ? 'Hoàn thành' : 'Mở lại'}
+            </button>
+          )}
+          <button type="button" className="button button--secondary button--small" onClick={() => {
+            setTaskParentId(task.id)
+            setTaskTitle('')
+            setTaskDescription('')
+          }}>
+            + Công việc con
+          </button>
+          <button type="button" className="button button--secondary button--small" onClick={() => void archiveTask(task)}>
+            Lưu trữ
+          </button>
+        </div>
+        {children.length > 0 && !isCollapsed && (
+          <div className="group-task-children" style={{ paddingLeft: `${Math.min((depth + 1) * 16, 96)}px` }}>
+            {[...children]
+              .sort((first, second) => Number(first.status === 'done') - Number(second.status === 'done'))
+              .map((child) => renderTask(child, depth + 1))}
+          </div>
+        )}
+      </article>
+    )
+  }
+
+  return (
+    <main className="tasks-main">
+      <header className="tasks-topbar">
+        <button
+          className="icon-button mobile-menu-button"
+          type="button"
+          aria-label="Mở menu điều hướng"
+          onClick={onOpenNavigation}
+        >
+          ☰
+        </button>
+        <div className="breadcrumbs">
+          <span>Không gian cá nhân</span><span>/</span><strong>Dự án</strong>
+          {selectedProject && <><span>/</span><strong>{selectedProject.name}</strong></>}
+        </div>
+      </header>
+      <div className="tasks-content">
+        {selectedProject ? (
+          <>
+            <div className="page-heading">
+              <div>
+                <p className="section-eyebrow">DỰ ÁN CÁ NHÂN</p>
+                <h1>{selectedProject.name}</h1>
+                <p className="page-description">{selectedProject.description || 'Quản lý công việc theo cấu trúc cha-con.'}</p>
+              </div>
+              <button className="button button--secondary" type="button" onClick={() => {
+                setTasks([])
+                setError('')
+                setSelectedProjectId(null)
+                setTaskParentId(null)
+              }}>Quay lại dự án</button>
+            </div>
+            <div className="project-overview">
+              <div><strong>{selectedProject.task_total}</strong><span>Công việc</span></div>
+              <div><strong>{selectedProject.task_completed}</strong><span>Hoàn thành</span></div>
+              <div><strong>{selectedProject.progress === null ? '—' : `${selectedProject.progress}%`}</strong><span>Tiến độ</span></div>
+            </div>
+            <form className="personal-project-task-form" onSubmit={(event) => void createTask(event)}>
+              <label htmlFor="personal-project-task-title">
+                {taskParentId ? `Công việc con của: ${tasksById.get(taskParentId)?.title ?? ''}` : 'Thêm công việc cấp cao nhất'}
+              </label>
+              <div className="personal-project-task-fields">
+                <input
+                  id="personal-project-task-title"
+                  required
+                  maxLength={200}
+                  value={taskTitle}
+                  onChange={(event) => setTaskTitle(event.target.value)}
+                  placeholder="Tên công việc"
+                />
+                <input
+                  aria-label="Mô tả công việc"
+                  maxLength={5000}
+                  value={taskDescription}
+                  onChange={(event) => setTaskDescription(event.target.value)}
+                  placeholder="Mô tả (không bắt buộc)"
+                />
+                <button className="button button--primary" type="submit" disabled={saving}>
+                  {saving ? 'Đang lưu…' : 'Thêm công việc'}
+                </button>
+                {taskParentId && (
+                  <button className="button button--secondary" type="button" onClick={() => setTaskParentId(null)}>
+                    Hủy tạo công việc con
+                  </button>
+                )}
+              </div>
+            </form>
+            {error && <p className="field-error" role="alert">{error}</p>}
+            {tasks.length ? (
+              <div className="group-task-list">
+                {tasks
+                  .filter((task) => !task.parent_task_id || !tasksById.has(task.parent_task_id))
+                  .sort((first, second) => Number(first.status === 'done') - Number(second.status === 'done'))
+                  .map((task) => renderTask(task))}
+              </div>
+            ) : loading ? (
+              <div className="task-empty-state"><h2>Đang tải công việc…</h2></div>
+            ) : (
+              <div className="task-empty-state"><h2>Dự án chưa có công việc</h2><p>Thêm công việc đầu tiên để bắt đầu.</p></div>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="page-heading">
+              <div>
+                <p className="section-eyebrow">CÁ NHÂN</p>
+                <h1>Dự án của tôi</h1>
+                <p className="page-description">Nhóm công việc thành dự án và chia nhỏ thành các công việc con.</p>
+              </div>
+            </div>
+            <form className="personal-project-create" onSubmit={(event) => void createProject(event)}>
+              <input
+                required
+                maxLength={120}
+                aria-label="Tên dự án mới"
+                value={projectName}
+                onChange={(event) => setProjectName(event.target.value)}
+                placeholder="Tên dự án mới"
+              />
+              <input
+                maxLength={2000}
+                aria-label="Mô tả dự án"
+                value={projectDescription}
+                onChange={(event) => setProjectDescription(event.target.value)}
+                placeholder="Mô tả (không bắt buộc)"
+              />
+              <button className="button button--primary" type="submit" disabled={saving}>
+                {saving ? 'Đang tạo…' : 'Tạo dự án'}
+              </button>
+            </form>
+            {error && <p className="field-error" role="alert">{error}</p>}
+            {loading ? (
+              <div className="task-empty-state"><h2>Đang tải dự án…</h2></div>
+            ) : projects.length ? (
+              <div className="personal-project-grid">
+                {projects.map((project) => (
+                  <button
+                    className="personal-project-card"
+                    key={project.id}
+                    type="button"
+                    onClick={() => {
+                      setTasks([])
+                      setError('')
+                      setLoading(true)
+                      setSelectedProjectId(project.id)
+                    }}
+                  >
+                    <span className="section-eyebrow">DỰ ÁN CÁ NHÂN</span>
+                    <strong>{project.name}</strong>
+                    <span>{project.description || 'Chưa có mô tả'}</span>
+                    <span>{project.task_completed}/{project.task_total} công việc hoàn thành · {project.progress === null ? 'Chưa có tiến độ' : `${project.progress}%`}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="task-empty-state"><h2>{error ? 'Không thể tải danh sách dự án' : 'Chưa có dự án cá nhân'}</h2><p>Tạo dự án đầu tiên để bắt đầu sắp xếp công việc.</p></div>
+            )}
+          </>
+        )}
+      </div>
+    </main>
+  )
+}

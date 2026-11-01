@@ -71,6 +71,8 @@ interface GroupTask {
   created_by_user_id: string
   creator_name: string
   project_id: string | null
+  parent_task_id: string | null
+  child_count: number
   assignees: Array<{
     id: string
     email: string
@@ -186,7 +188,7 @@ const taskPriorityLabels: Record<GroupTask['priority'], string> = {
 }
 
 const assignmentStatusLabels: Record<GroupTask['assignees'][number]['status'], string> = {
-  assigned: 'Được giao',
+  assigned: 'Chưa bắt đầu',
   in_progress: 'Đang làm',
   completed: 'Hoàn thành',
   blocked: 'Bị chặn',
@@ -253,7 +255,10 @@ export default function GroupManagement({
   const [taskForm, setTaskForm] = useState<TaskForm>(emptyTaskForm)
   const [taskEditorMode, setTaskEditorMode] = useState<'create' | 'edit' | 'assign' | null>(null)
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
+  const [parentTaskId, setParentTaskId] = useState<string | null>(null)
+  const [collapsedTaskIds, setCollapsedTaskIds] = useState<string[]>([])
   const [savingTask, setSavingTask] = useState(false)
+  const [updatingAssignmentIds, setUpdatingAssignmentIds] = useState<string[]>([])
   const [commentTask, setCommentTask] = useState<GroupTask | null>(null)
   const [taskComments, setTaskComments] = useState<TaskComment[]>([])
   const [commentBody, setCommentBody] = useState('')
@@ -638,8 +643,13 @@ export default function GroupManagement({
     }
   }
 
-  function openTaskEditor(mode: 'create' | 'edit' | 'assign', task?: GroupTask) {
+  function openTaskEditor(
+    mode: 'create' | 'edit' | 'assign',
+    task?: GroupTask,
+    parent?: GroupTask,
+  ) {
     setEditingTaskId(task?.id ?? null)
+    setParentTaskId(mode === 'create' ? parent?.id ?? null : null)
     setTaskForm(task ? {
       title: task.title,
       description: task.description ?? '',
@@ -664,6 +674,16 @@ export default function GroupManagement({
     if (!mode) return
     setSavingTask(true)
     setDetailError('')
+    const existingTask = editingTaskId
+      ? [...groupTasks, ...projectTasks].find((task) => task.id === editingTaskId)
+      : undefined
+    const previousAssigneeIds = existingTask
+      ? existingTask.assignees.map((assignee) => assignee.id).sort()
+      : []
+    const nextAssigneeIds = [...taskForm.assigneeUserIds].sort()
+    const assignmentsChanged =
+      previousAssigneeIds.length !== nextAssigneeIds.length ||
+      previousAssigneeIds.some((id, index) => id !== nextAssigneeIds[index])
     try {
       if (mode !== 'assign') {
         const editing = mode === 'edit' && editingTaskId !== null
@@ -682,6 +702,9 @@ export default function GroupManagement({
               startDate: taskForm.startDate || null,
               dueAt: taskForm.dueAt ? new Date(taskForm.dueAt).toISOString() : null,
               projectId: selectedProject?.id ?? null,
+              ...(mode === 'create' && selectedProject
+                ? { parentTaskId }
+                : {}),
               ...(!editing ? { assigneeUserIds: taskForm.assigneeUserIds } : {}),
             }),
           },
@@ -689,14 +712,21 @@ export default function GroupManagement({
         if (!response.ok) throw new Error(await readApiError(response, 'Không thể lưu công việc.'))
       }
 
-      if (mode === 'assign' || mode === 'edit') {
+      if (mode === 'assign' || (mode === 'edit' && assignmentsChanged)) {
         const response = await fetch(`/api/groups/${selectedGroupId}/tasks/${editingTaskId}/assignees`, {
           method: 'PUT',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ assigneeUserIds: taskForm.assigneeUserIds }),
         })
-        if (!response.ok) throw new Error(await readApiError(response, 'Không thể cập nhật người được giao.'))
+        if (!response.ok) {
+          const message = await readApiError(response, 'Không thể cập nhật người được giao.')
+          throw new Error(
+            mode === 'edit'
+              ? `Đã lưu nội dung công việc, nhưng không cập nhật được người được giao: ${message}`
+              : message,
+          )
+        }
       }
 
       setTaskEditorMode(null)
@@ -710,8 +740,16 @@ export default function GroupManagement({
     }
   }
 
-  async function changeAssignmentStatus(task: GroupTask, assigneeId: string, status: GroupTask['assignees'][number]['status']) {
+  async function changeAssignmentStatus(
+    task: GroupTask,
+    assigneeId: string,
+    status: 'in_progress' | 'completed',
+  ) {
     if (!selectedGroupId) return
+    const updateKey = `${task.id}:${assigneeId}`
+    if (updatingAssignmentIds.includes(updateKey)) return
+    setUpdatingAssignmentIds((current) => [...current, updateKey])
+    setDetailError('')
     try {
       const response = await fetch(`/api/groups/${selectedGroupId}/tasks/${task.id}/assignees/${assigneeId}`, {
         method: 'PATCH',
@@ -724,25 +762,8 @@ export default function GroupManagement({
       setToast('Đã cập nhật trạng thái phần việc.')
     } catch (error) {
       setDetailError(error instanceof Error ? error.message : 'Không thể cập nhật trạng thái phân công.')
-    }
-  }
-
-  async function changeTaskStatus(task: GroupTask, status: GroupTask['status']) {
-    if (!selectedGroupId) return
-    try {
-      const response = await fetch(`/api/groups/${selectedGroupId}/tasks/${task.id}`, {
-        method: 'PATCH',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status }),
-      })
-      if (!response.ok) {
-        throw new Error(await readApiError(response, 'Không thể cập nhật trạng thái công việc.'))
-      }
-      await refreshTaskList()
-      setToast('Đã cập nhật trạng thái công việc.')
-    } catch (error) {
-      setDetailError(error instanceof Error ? error.message : 'Không thể cập nhật trạng thái công việc.')
+    } finally {
+      setUpdatingAssignmentIds((current) => current.filter((id) => id !== updateKey))
     }
   }
 
@@ -1013,13 +1034,19 @@ export default function GroupManagement({
     if (!taskEditorMode) return null
     const availableMembers = selectedProject ? projectMembers : members
     const canEditFields = taskEditorMode !== 'assign'
+    const parentTask = parentTaskId
+      ? projectTasks.find((task) => task.id === parentTaskId)
+      : null
     return (
       <div className="task-editor content-card">
         <h3>
           {taskEditorMode === 'create'
-            ? selectedProject ? 'Tạo công việc trong project' : 'Tạo công việc chung'
+            ? parentTask
+              ? `Thêm công việc con cho: ${parentTask.title}`
+              : selectedProject ? 'Tạo công việc trong project' : 'Tạo công việc chung'
             : taskEditorMode === 'assign' ? 'Cập nhật người được giao' : 'Chỉnh sửa công việc'}
         </h3>
+        {parentTask && <p className="page-description">Công việc mới sẽ thuộc cùng project và nằm bên dưới công việc cha này.</p>}
         <form className="group-form" onSubmit={(event) => void handleSaveTask(event)}>
           {canEditFields && (
             <>
@@ -1146,7 +1173,148 @@ export default function GroupManagement({
     )
   }
 
-  function renderTaskList(tasks: GroupTask[]) {
+  function renderTaskList(tasks: GroupTask[], hierarchyTasks: GroupTask[] = tasks) {
+    if (tasks.length === 0) {
+      return <p className="empty-state-copy">Không có công việc trong mục này.</p>
+    }
+
+    const canManageTask = selectedProject ? projectCanManage : canManageGroup
+    const tasksById = new Map(hierarchyTasks.map((task) => [task.id, task]))
+    const childrenByParent = new Map<string, GroupTask[]>()
+    for (const task of hierarchyTasks) {
+      if (task.parent_task_id && tasksById.has(task.parent_task_id)) {
+        const children = childrenByParent.get(task.parent_task_id) ?? []
+        children.push(task)
+        childrenByParent.set(task.parent_task_id, children)
+      }
+    }
+
+    function renderTaskCard(task: GroupTask, depth: number): React.ReactNode {
+      const children = childrenByParent.get(task.id) ?? []
+      const hasChildren = children.length > 0
+      const collapsed = collapsedTaskIds.includes(task.id)
+      const completedChildren = children.filter((child) => child.status === 'done').length
+      return (
+        <article
+          className={`group-task-card${task.status === 'done' ? ' group-task-card--completed' : ''}`}
+          key={task.id}
+        >
+          <div className="group-task-heading">
+            <div className="group-task-title">
+              {hasChildren ? (
+                <button
+                  type="button"
+                  className="task-tree-toggle"
+                  aria-label={`${collapsed ? 'Mở rộng' : 'Thu gọn'} công việc con của ${task.title}`}
+                  aria-expanded={!collapsed}
+                  onClick={() => setCollapsedTaskIds((current) =>
+                    collapsed
+                      ? current.filter((id) => id !== task.id)
+                      : [...current, task.id],
+                  )}
+                >
+                  {collapsed ? '▶' : '▼'}
+                </button>
+              ) : (
+                <span className="task-tree-spacer" aria-hidden="true">•</span>
+              )}
+              <div>
+                <h3>{task.title}</h3>
+                <p>{task.description || 'Không có mô tả'}</p>
+              </div>
+            </div>
+            <span className={`pill pill--status task-status--${task.status}`}>{taskStatusLabels[task.status]}</span>
+          </div>
+          <div className="group-task-meta">
+            <span>Người tạo: {task.creator_name}</span>
+            <span>Ưu tiên: {taskPriorityLabels[task.priority]}</span>
+            <span>Bắt đầu dự kiến: {formatDate(task.start_date)}</span>
+            <span>Bắt đầu thực tế: {formatDateTime(task.started_at)}</span>
+            <span>Hạn: {formatDateTime(task.due_at)}</span>
+            {hasChildren && <span>Tiến độ công việc con: {completedChildren}/{children.length}</span>}
+          </div>
+          <div className="task-assignees">
+            <strong>Người được giao ({task.assignees.length})</strong>
+            {task.assignees.length === 0 ? (
+              <p className="empty-state-copy">Chưa giao cho thành viên nào.</p>
+            ) : task.assignees.map((assignee) => (
+              <div className="task-assignee-row" key={assignee.id}>
+                <span>{assignee.display_name || assignee.email}<small>{assignee.email}</small></span>
+                {canManageTask || assignee.id === user.id ? (
+                  <div className="task-assignee-actions">
+                    <span className="pill">
+                      {assignee.id === user.id ? 'Phần việc của bạn: ' : ''}
+                      {assignmentStatusLabels[assignee.status]}
+                    </span>
+                    {!hasChildren && (
+                      <button
+                        type="button"
+                        className="task-status-action"
+                        disabled={updatingAssignmentIds.includes(`${task.id}:${assignee.id}`)}
+                        aria-label={`${assignee.status === 'completed' ? 'Mở lại' : assignee.status === 'in_progress' ? 'Hoàn thành' : 'Bắt đầu'} phần việc của ${assignee.display_name || assignee.email}`}
+                        onClick={() => void changeAssignmentStatus(
+                          task,
+                          assignee.id,
+                          assignee.status === 'completed'
+                            ? 'in_progress'
+                            : assignee.status === 'in_progress'
+                              ? 'completed'
+                              : 'in_progress',
+                        )}
+                      >
+                        {updatingAssignmentIds.includes(`${task.id}:${assignee.id}`)
+                          ? 'Đang cập nhật…'
+                          : assignee.status === 'completed'
+                            ? 'Mở lại'
+                            : assignee.status === 'in_progress'
+                              ? 'Hoàn thành'
+                              : 'Bắt đầu'}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <span className="pill">{assignmentStatusLabels[assignee.status]}</span>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="group-action-list">
+            <button type="button" className="button button--secondary button--small" onClick={() => void openComments(task)}>Bình luận</button>
+            {canManageTask && (
+              <>
+                {selectedProject && (
+                  <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('create', undefined, task)}>+ Công việc con</button>
+                )}
+                <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('assign', task)}>Giao lại</button>
+                <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('edit', task)}>Chỉnh sửa</button>
+                <button type="button" className="button button--secondary button--small" onClick={() => void archiveTask(task)}>Lưu trữ</button>
+              </>
+            )}
+          </div>
+          {hasChildren && !collapsed && (
+            <div
+              className="group-task-children"
+              style={{ paddingLeft: `${Math.min((depth + 1) * 16, 96)}px` }}
+            >
+              {[...children]
+                .sort((first, second) => Number(first.status === 'done') - Number(second.status === 'done'))
+                .map((child) => renderTaskCard(child, depth + 1))}
+            </div>
+          )}
+        </article>
+      )
+    }
+
+    return (
+      <div className="group-task-list">
+        {tasks
+          .filter((task) => !task.parent_task_id || !tasksById.has(task.parent_task_id))
+          .map((task) => renderTaskCard(task, 0))}
+      </div>
+    )
+  }
+
+  function renderTaskSections(tasks: GroupTask[]) {
     if (tasks.length === 0) {
       return (
         <div className="group-empty-state">
@@ -1156,69 +1324,38 @@ export default function GroupManagement({
       )
     }
 
+    const tasksById = new Map(tasks.map((task) => [task.id, task]))
+    const childrenByParent = new Map<string, GroupTask[]>()
+    for (const task of tasks) {
+      if (task.parent_task_id && tasksById.has(task.parent_task_id)) {
+        const children = childrenByParent.get(task.parent_task_id) ?? []
+        children.push(task)
+        childrenByParent.set(task.parent_task_id, children)
+      }
+    }
+    function treeHasCurrentAssignee(task: GroupTask): boolean {
+      return task.assignees.some((assignee) => assignee.id === user.id) ||
+        (childrenByParent.get(task.id) ?? []).some(treeHasCurrentAssignee)
+    }
+    const roots = tasks.filter((task) =>
+      !task.parent_task_id || !tasksById.has(task.parent_task_id),
+    )
+    const assignedToMe = roots
+      .filter(treeHasCurrentAssignee)
+      .sort((first, second) => Number(first.status === 'done') - Number(second.status === 'done'))
+    const assignedToOthers = roots
+      .filter((task) => !treeHasCurrentAssignee(task))
+      .sort((first, second) => Number(first.status === 'done') - Number(second.status === 'done'))
     return (
-      <div className="group-task-list">
-        {tasks.map((task) => (
-          <article className="group-task-card" key={task.id}>
-            <div className="group-task-heading">
-              <div>
-                <h3>{task.title}</h3>
-                <p>{task.description || 'Không có mô tả'}</p>
-              </div>
-              {canManageGroup ? (
-                <select
-                  aria-label={`Trạng thái công việc ${task.title}`}
-                  value={task.status}
-                  onChange={(event) => void changeTaskStatus(task, event.target.value as GroupTask['status'])}
-                >
-                  {Object.entries(taskStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                </select>
-              ) : (
-                <span className={`pill pill--status task-status--${task.status}`}>{taskStatusLabels[task.status]}</span>
-              )}
-            </div>
-            <div className="group-task-meta">
-              <span>Người tạo: {task.creator_name}</span>
-              <span>Ưu tiên: {taskPriorityLabels[task.priority]}</span>
-              <span>Bắt đầu dự kiến: {formatDate(task.start_date)}</span>
-              <span>Bắt đầu thực tế: {formatDateTime(task.started_at)}</span>
-              <span>Hạn: {formatDateTime(task.due_at)}</span>
-            </div>
-            <div className="task-assignees">
-              <strong>Người được giao ({task.assignees.length})</strong>
-              {task.assignees.length === 0 ? (
-                <p className="empty-state-copy">Chưa giao cho thành viên nào.</p>
-              ) : task.assignees.map((assignee) => (
-                <div className="task-assignee-row" key={assignee.id}>
-                  <span>{assignee.display_name || assignee.email}<small>{assignee.email}</small></span>
-                  {canManageGroup || assignee.id === user.id ? (
-                    <select
-                      aria-label={`Trạng thái phần việc của ${assignee.display_name}`}
-                      value={assignee.status}
-                      onChange={(event) => void changeAssignmentStatus(
-                        task,
-                        assignee.id,
-                        event.target.value as GroupTask['assignees'][number]['status'],
-                      )}
-                    >
-                      {Object.entries(assignmentStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                    </select>
-                  ) : <span className="pill">{assignmentStatusLabels[assignee.status]}</span>}
-                </div>
-              ))}
-            </div>
-            <div className="group-action-list">
-              <button type="button" className="button button--secondary button--small" onClick={() => void openComments(task)}>Bình luận</button>
-              <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('assign', task)}>Giao lại</button>
-              {canManageGroup && (
-                <>
-                  <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('edit', task)}>Chỉnh sửa</button>
-                  <button type="button" className="button button--secondary button--small" onClick={() => void archiveTask(task)}>Lưu trữ</button>
-                </>
-              )}
-            </div>
-          </article>
-        ))}
+      <div className="group-task-sections">
+        <section className="group-task-section">
+          <h2>Công việc được giao cho tôi</h2>
+          {renderTaskList(assignedToMe, tasks)}
+        </section>
+        <section className="group-task-section">
+          <h2>Các công việc khác trong {selectedProject ? 'project' : 'nhóm'}</h2>
+          {renderTaskList(assignedToOthers, tasks)}
+        </section>
       </div>
     )
   }
@@ -1228,12 +1365,33 @@ export default function GroupManagement({
     const remainingGroupMembers = members.filter(
       (member) => !projectMembers.some((projectMember) => projectMember.id === member.id),
     )
-    const filteredProjectTasks = projectTasks.filter((task) => {
+    const matchingTasks = projectTasks.filter((task) => {
       const matchesSearch = `${task.title} ${task.description ?? ''}`
         .toLocaleLowerCase('vi-VN')
         .includes(projectTaskSearch.trim().toLocaleLowerCase('vi-VN'))
       return matchesSearch && (!projectTaskStatus || task.status === projectTaskStatus)
     })
+    const projectTasksById = new Map(projectTasks.map((task) => [task.id, task]))
+    const matchingTaskIds = new Set<string>()
+    const matchingRootIds = new Set<string>()
+    for (const task of matchingTasks) {
+      let currentId = task.id
+      let parentId = task.parent_task_id
+      while (parentId && projectTasksById.has(parentId)) {
+        currentId = parentId
+        parentId = projectTasksById.get(parentId)?.parent_task_id ?? null
+      }
+      matchingRootIds.add(currentId)
+    }
+    function includeTaskTree(taskId: string) {
+      if (matchingTaskIds.has(taskId)) return
+      matchingTaskIds.add(taskId)
+      for (const task of projectTasks) {
+        if (task.parent_task_id === taskId) includeTaskTree(task.id)
+      }
+    }
+    matchingRootIds.forEach(includeTaskTree)
+    const filteredProjectTasks = projectTasks.filter((task) => matchingTaskIds.has(task.id))
     const projectTaskStats = {
       todo: projectTasks.filter((task) => task.status === 'todo').length,
       inProgress: projectTasks.filter((task) => task.status === 'in_progress').length,
@@ -1337,7 +1495,7 @@ export default function GroupManagement({
             <>
               <div className="project-toolbar project-task-toolbar">
                 <p className="page-description">Các công việc chưa lưu trữ thuộc riêng project này.</p>
-                {canManageGroup && <button type="button" className="button button--primary" onClick={() => openTaskEditor('create')}>+ Tạo công việc</button>}
+                {projectCanManage && <button type="button" className="button button--primary" onClick={() => openTaskEditor('create')}>+ Tạo công việc</button>}
               </div>
               <div className="project-task-filters">
                 <input
@@ -1357,7 +1515,7 @@ export default function GroupManagement({
                 </select>
               </div>
               {renderTaskForm()}
-              {renderTaskList(filteredProjectTasks)}
+              {renderTaskSections(filteredProjectTasks)}
             </>
           )}
 
@@ -1582,7 +1740,7 @@ export default function GroupManagement({
               {canManageGroup && <button type="button" className="button button--primary" onClick={() => openTaskEditor('create')}>+ Tạo công việc</button>}
             </div>
             {renderTaskForm()}
-            {renderTaskList(groupTasks)}
+            {renderTaskSections(groupTasks)}
           </>
         )}
 

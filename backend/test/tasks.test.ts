@@ -15,6 +15,9 @@ const user: AuthenticatedUser = {
 }
 const ownTaskId = 'c17f8fa0-7f6b-4df2-85a4-bab57e976531'
 const otherTaskId = 'd17f8fa0-7f6b-4df2-85a4-bab57e976532'
+const ownProjectId = 'e17f8fa0-7f6b-4df2-85a4-bab57e976531'
+const projectParentTaskId = 'f17f8fa0-7f6b-4df2-85a4-bab57e976531'
+const projectChildTaskId = 'a27f8fa0-7f6b-4df2-85a4-bab57e976531'
 const frontendOrigin = 'http://localhost:5173'
 
 interface QueryLog {
@@ -43,11 +46,57 @@ async function startTestServer(): Promise<TestServer> {
     completed_at: null,
     created_at: '2026-10-27T00:00:00.000Z',
     updated_at: '2026-10-27T00:00:00.000Z',
+    project_id: null,
+    parent_task_id: null,
+    child_count: 0,
     labels: [],
   }
+  const project = {
+    id: ownProjectId,
+    name: 'Personal project',
+    description: null,
+    start_date: null,
+    due_at: null,
+    status: 'active',
+    completed_at: null,
+    created_at: '2026-10-27T00:00:00.000Z',
+    updated_at: '2026-10-27T00:00:00.000Z',
+    task_total: 1,
+    task_completed: 0,
+    progress: 0,
+  }
+  const projectTasks = [
+    { ...task, id: projectParentTaskId, project_id: ownProjectId, parent_task_id: null, child_count: 1 },
+    { ...task, id: projectChildTaskId, project_id: ownProjectId, parent_task_id: projectParentTaskId, child_count: 0 },
+  ]
   const pool = {
     async query(text: string, values: unknown[] = []) {
       queries.push({ text, values })
+      if (text.includes('SELECT p.id') && text.includes('FROM projects p')) {
+        return { rows: [project], rowCount: 1 }
+      }
+      if (text.includes('JOIN projects project') && text.includes('FROM tasks task')) {
+        return { rows: projectTasks, rowCount: projectTasks.length }
+      }
+      if (text.includes('SELECT id FROM projects')) {
+        return values[0] === ownProjectId && values[1] === user.id
+          ? { rows: [{ id: ownProjectId }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('SELECT id FROM tasks') && text.includes('project_id = $2')) {
+        return values[0] === projectParentTaskId &&
+          values[1] === ownProjectId &&
+          values[2] === user.id
+          ? { rows: [{ id: projectParentTaskId }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('SELECT parent.id') && text.includes('FROM tasks parent')) {
+        return values[1] === projectParentTaskId &&
+          values[2] === ownProjectId &&
+          values[3] === user.id
+          ? { rows: [{ id: projectParentTaskId }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
       if (text.includes('count(*) FILTER')) {
         return {
           rows: [{ total: '1', todo: '1', in_progress: '0', done: '0' }],
@@ -64,10 +113,22 @@ async function startTestServer(): Promise<TestServer> {
         }
       }
       if (text.includes('INSERT INTO tasks')) {
-        return { rows: [task], rowCount: 1 }
+        return {
+          rows: [{
+            ...task,
+            project_id: values[7] ?? null,
+            parent_task_id: values[8] ?? null,
+          }],
+          rowCount: 1,
+        }
       }
       const taskId = values[0]
       const ownerId = text.includes('owner_user_id = $2') ? values[1] : undefined
+      if (text.includes('SELECT project_id') && text.includes('FROM tasks')) {
+        return taskId === ownTaskId && ownerId === user.id
+          ? { rows: [{ project_id: null }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
       if (
         (text.includes('FROM tasks task') || text.includes('UPDATE tasks')) &&
         taskId === ownTaskId &&
@@ -210,6 +271,7 @@ describe('personal task API', () => {
         createdByUserId: otherTaskId,
       }),
     })
+
     assert.equal(response.status, 201)
 
     const insert = server.queries.find((query) =>
@@ -223,6 +285,75 @@ describe('personal task API', () => {
     assert.match(insert.text, /start_date, due_at/)
     assert.match(insert.text, /started_at, completed_at/)
     assert.match(insert.text, /CASE WHEN \$3 = 'in_progress' THEN now\(\)/)
+  })
+
+  it('lists project task hierarchies and rejects a parent outside the project', async () => {
+    const projectResponse = await fetch(`${server.baseUrl}/api/tasks/projects`, {
+      headers: { Cookie: server.cookie },
+    })
+    const projectResult = await projectResponse.json()
+    assert.equal(projectResponse.status, 200)
+    assert.equal(projectResult.projects[0].id, ownProjectId)
+
+    const taskResponse = await fetch(
+      `${server.baseUrl}/api/tasks/projects/${ownProjectId}/tasks`,
+      { headers: { Cookie: server.cookie } },
+    )
+    const taskResult = await taskResponse.json()
+    assert.equal(taskResponse.status, 200)
+    assert.deepEqual(
+      taskResult.tasks.map((projectTask: { id: string; parent_task_id: string | null }) => [
+        projectTask.id,
+        projectTask.parent_task_id,
+      ]),
+      [
+        [projectParentTaskId, null],
+        [projectChildTaskId, projectParentTaskId],
+      ],
+    )
+
+    const insertCountBefore = server.queries.filter((query) =>
+      query.text.includes('INSERT INTO tasks'),
+    ).length
+    const invalidParentResponse = await fetch(
+      `${server.baseUrl}/api/tasks/projects/${ownProjectId}/tasks`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: server.cookie,
+          Origin: frontendOrigin,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Child with invalid parent',
+          parentTaskId: otherTaskId,
+        }),
+      },
+    )
+    assert.equal(invalidParentResponse.status, 400)
+    assert.equal(
+      server.queries.filter((query) => query.text.includes('INSERT INTO tasks')).length,
+      insertCountBefore,
+    )
+
+    const childResponse = await fetch(
+      `${server.baseUrl}/api/tasks/projects/${ownProjectId}/tasks`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: server.cookie,
+          Origin: frontendOrigin,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Child with valid parent',
+          parentTaskId: projectParentTaskId,
+        }),
+      },
+    )
+    const childResult = await childResponse.json()
+    assert.equal(childResponse.status, 201)
+    assert.equal(childResult.task.parent_task_id, projectParentTaskId)
   })
 
   it('creates a task with both planned start date and due time', async () => {
@@ -419,6 +550,7 @@ describe('personal task API', () => {
       (query) =>
         query.values[0] === otherTaskId &&
         (query.text.includes('FROM tasks task') ||
+          query.text.includes('SELECT project_id') ||
           query.text.includes('UPDATE tasks')),
     )
     assert.equal(scopedQueries.length, 2)

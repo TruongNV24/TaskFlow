@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import GroupManagement from './GroupManagement.js'
 import NotificationCenter from './NotificationCenter.js'
+import PersonalProjects from './PersonalProjects.js'
 import './Tasks.css'
 
 interface User {
@@ -1103,9 +1104,9 @@ export default function MyTasks({
               key={item.key}
               className={`sidebar-link${item.active ? ' sidebar-link--active' : ''}`}
               type="button"
-              disabled={['dashboard', 'projects', 'settings'].includes(item.key) && !item.active}
+              disabled={['dashboard', 'settings'].includes(item.key) && !item.active}
               aria-current={item.active ? 'page' : undefined}
-              title={item.active ? undefined : 'Tính năng chưa khả dụng'}
+              title={['dashboard', 'settings'].includes(item.key) ? 'Tính năng chưa khả dụng' : undefined}
               onClick={() => {
                 if (item.key === 'tasks' || item.key === 'groups' || item.key === 'notifications') {
                   setSelectedNav(item.key)
@@ -1116,6 +1117,9 @@ export default function MyTasks({
                     window.history.pushState({}, '', '/groups')
                   }
                   setMobileNavOpen(false)
+                } else if (item.key === 'projects') {
+                  setSelectedNav('projects')
+                  setMobileNavOpen(false)
                 }
               }}
             >
@@ -1124,7 +1128,7 @@ export default function MyTasks({
               {item.key === 'notifications' && unreadNotificationCount > 0 && (
                 <span className="invitation-count" aria-label={`${unreadNotificationCount} thông báo chưa đọc`}>{unreadNotificationCount}</span>
               )}
-              {!item.active && !['tasks', 'groups', 'notifications'].includes(item.key) && <span className="coming-soon">Sắp có</span>}
+              {!item.active && !['tasks', 'groups', 'projects', 'notifications'].includes(item.key) && <span className="coming-soon">Sắp có</span>}
             </button>
           ))}
         </nav>
@@ -1166,6 +1170,8 @@ export default function MyTasks({
           onOpenGroup={openInvitedGroup}
           onOpenNavigation={() => setMobileNavOpen(true)}
         />
+      ) : selectedNav === 'projects' ? (
+        <PersonalProjects onOpenNavigation={() => setMobileNavOpen(true)} />
       ) : (
         renderTasksPage()
       )}

@@ -26,6 +26,9 @@ interface TaskRow {
   completed_at: Date | string | null
   created_at: Date | string
   updated_at: Date | string
+  project_id?: string | null
+  parent_task_id?: string | null
+  child_count?: number
   labels: Array<{ id: string; name: string; color: string | null }>
   total_count?: string
 }
@@ -37,6 +40,8 @@ interface TaskInput {
   priority?: TaskPriority
   startDate?: string | null
   dueAt?: string | null
+  projectId?: string
+  parentTaskId?: string | null
 }
 
 function isValidDateOnly(value: unknown): value is string {
@@ -155,6 +160,83 @@ function parseTaskInput(
         : null
   }
 
+  if ('projectId' in body) {
+    if (typeof body.projectId !== 'string' || !uuidPattern.test(body.projectId)) {
+      return { message: 'Dự án không hợp lệ.' }
+    }
+    input.projectId = body.projectId
+  }
+
+  if ('parentTaskId' in body) {
+    if (
+      body.parentTaskId !== null &&
+      (typeof body.parentTaskId !== 'string' || !uuidPattern.test(body.parentTaskId))
+    ) {
+      return { message: 'Công việc cha không hợp lệ.' }
+    }
+    input.parentTaskId =
+      typeof body.parentTaskId === 'string' ? body.parentTaskId : null
+  }
+
+  return { input }
+}
+
+function parseProjectInput(
+  body: unknown,
+  partial: boolean,
+): {
+  input?: {
+    name?: string
+    description?: string | null
+    startDate?: string | null
+    dueAt?: string | null
+  }
+  message?: string
+} {
+  if (!isRecord(body)) {
+    return { message: 'Dữ liệu dự án không hợp lệ.' }
+  }
+  const input: {
+    name?: string
+    description?: string | null
+    startDate?: string | null
+    dueAt?: string | null
+  } = {}
+  if ('name' in body) {
+    if (
+      typeof body.name !== 'string' ||
+      body.name.trim().length === 0 ||
+      body.name.trim().length > 100
+    ) {
+      return { message: 'Tên dự án phải có từ 1 đến 100 ký tự.' }
+    }
+    input.name = body.name.trim()
+  } else if (!partial) {
+    return { message: 'Tên dự án là bắt buộc.' }
+  }
+  if ('description' in body) {
+    if (
+      body.description !== null &&
+      (typeof body.description !== 'string' || body.description.length > 2000)
+    ) {
+      return { message: 'Mô tả không được vượt quá 2.000 ký tự.' }
+    }
+    input.description =
+      typeof body.description === 'string' ? body.description.trim() || null : null
+  }
+  if ('startDate' in body) {
+    if (body.startDate !== null && !isValidDateOnly(body.startDate)) {
+      return { message: 'Ngày bắt đầu không hợp lệ.' }
+    }
+    input.startDate = typeof body.startDate === 'string' ? body.startDate : null
+  }
+  if ('dueAt' in body) {
+    if (body.dueAt !== null && !isValidTimestamp(body.dueAt)) {
+      return { message: 'Thời hạn không hợp lệ.' }
+    }
+    input.dueAt =
+      typeof body.dueAt === 'string' ? new Date(body.dueAt).toISOString() : null
+  }
   return { input }
 }
 
@@ -207,6 +289,10 @@ const taskSelect = `
     task.completed_at,
     task.created_at,
     task.updated_at,
+    task.project_id,
+    task.parent_task_id,
+    (SELECT count(*)::integer FROM tasks child
+     WHERE child.parent_task_id = task.id AND child.archived_at IS NULL) AS child_count,
     COALESCE((
       SELECT json_agg(json_build_object(
         'id', label.id,
@@ -232,6 +318,339 @@ export function createTaskRouter(
 ) {
   const router = Router()
   router.use(createRequireAuth(authService, cookieOptions))
+
+  router.get(
+    '/projects',
+    asyncRoute(async (request, response) => {
+      const ownerId = request.authenticatedUser?.id
+      if (!ownerId) {
+        response.status(401).json({
+          error: 'unauthorized',
+          message: 'Vui lòng đăng nhập để tiếp tục.',
+        })
+        return
+      }
+
+      const result = await pool.query(
+        `SELECT p.id, p.name, p.description, p.start_date, p.due_at,
+           p.status, p.completed_at, p.created_at, p.updated_at,
+           progress.task_total, progress.task_completed,
+           CASE WHEN progress.task_total = 0 THEN NULL
+             ELSE round(progress.task_completed::numeric * 100 / progress.task_total)::integer
+           END AS progress
+         FROM projects p
+         CROSS JOIN LATERAL (
+           SELECT count(*)::integer AS task_total,
+             count(*) FILTER (WHERE task.status = 'done')::integer AS task_completed
+           FROM tasks task
+           WHERE task.project_id = p.id
+             AND task.owner_user_id = $1
+             AND task.group_id IS NULL
+             AND task.archived_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM tasks child
+               WHERE child.parent_task_id = task.id AND child.archived_at IS NULL
+             )
+         ) progress
+         WHERE p.owner_user_id = $1
+           AND p.group_id IS NULL
+           AND p.archived_at IS NULL
+         ORDER BY p.updated_at DESC`,
+        [ownerId],
+      )
+      response.json({ projects: result.rows })
+    }),
+  )
+
+  router.post(
+    '/projects',
+    asyncRoute(async (request, response) => {
+      const ownerId = request.authenticatedUser?.id
+      if (!ownerId) {
+        response.status(401).json({
+          error: 'unauthorized',
+          message: 'Vui lòng đăng nhập để tiếp tục.',
+        })
+        return
+      }
+      const parsed = parseProjectInput(request.body, false)
+      if (!parsed.input?.name) {
+        response.status(400).json({
+          error: 'invalid_project',
+          message: parsed.message ?? 'Dữ liệu dự án không hợp lệ.',
+        })
+        return
+      }
+      const result = await pool.query(
+        `INSERT INTO projects (
+           name, description, start_date, due_at, created_by_user_id, owner_user_id, group_id
+         )
+         VALUES ($1, $2, $3::date, $4::timestamptz, $5, $5, NULL)
+         RETURNING id, name, description, start_date, due_at, status, completed_at,
+           created_at, updated_at`,
+        [
+          parsed.input.name,
+          parsed.input.description ?? null,
+          parsed.input.startDate ?? null,
+          parsed.input.dueAt ?? null,
+          ownerId,
+        ],
+      )
+      response.status(201).json({ project: result.rows[0] })
+    }),
+  )
+
+  router.get(
+    '/projects/:projectId',
+    asyncRoute(async (request, response) => {
+      const ownerId = request.authenticatedUser?.id
+      const projectId = request.params.projectId
+      if (!ownerId) {
+        response.status(401).json({
+          error: 'unauthorized',
+          message: 'Vui lòng đăng nhập để tiếp tục.',
+        })
+        return
+      }
+      if (typeof projectId !== 'string' || !uuidPattern.test(projectId)) {
+        response.status(400).json({ error: 'invalid_project', message: 'Dự án không hợp lệ.' })
+        return
+      }
+      const result = await pool.query(
+        `SELECT id, name, description, start_date, due_at, status, completed_at,
+           created_at, updated_at
+         FROM projects
+         WHERE id = $1 AND owner_user_id = $2 AND group_id IS NULL
+           AND archived_at IS NULL
+         LIMIT 1`,
+        [projectId, ownerId],
+      )
+      if (!result.rows[0]) {
+        response.status(404).json({ error: 'project_not_found', message: 'Không tìm thấy dự án.' })
+        return
+      }
+      response.json({ project: result.rows[0] })
+    }),
+  )
+
+  router.patch(
+    '/projects/:projectId',
+    asyncRoute(async (request, response) => {
+      const ownerId = request.authenticatedUser?.id
+      const projectId = request.params.projectId
+      if (!ownerId) {
+        response.status(401).json({
+          error: 'unauthorized',
+          message: 'Vui lòng đăng nhập để tiếp tục.',
+        })
+        return
+      }
+      if (typeof projectId !== 'string' || !uuidPattern.test(projectId)) {
+        response.status(400).json({ error: 'invalid_project', message: 'Dự án không hợp lệ.' })
+        return
+      }
+      const parsed = parseProjectInput(request.body, true)
+      if (!parsed.input || Object.keys(parsed.input).length === 0) {
+        response.status(400).json({
+          error: 'invalid_project',
+          message: parsed.message ?? 'Hãy nhập ít nhất một thông tin cần cập nhật.',
+        })
+        return
+      }
+      const columns = {
+        name: 'name',
+        description: 'description',
+        startDate: 'start_date',
+        dueAt: 'due_at',
+      } as const
+      const values: Array<string | null> = [projectId, ownerId]
+      const updates = Object.entries(parsed.input).map(([key, value]) => {
+        values.push(value ?? null)
+        const column = columns[key as keyof typeof columns]
+        return column === 'start_date'
+          ? `${column} = $${values.length}::date`
+          : column === 'due_at'
+            ? `${column} = $${values.length}::timestamptz`
+            : `${column} = $${values.length}`
+      })
+      const result = await pool.query(
+        `UPDATE projects
+         SET ${updates.join(', ')}, updated_at = now()
+         WHERE id = $1 AND owner_user_id = $2 AND group_id IS NULL
+           AND archived_at IS NULL
+         RETURNING id, name, description, start_date, due_at, status, completed_at,
+           created_at, updated_at`,
+        values,
+      )
+      if (!result.rows[0]) {
+        response.status(404).json({ error: 'project_not_found', message: 'Không tìm thấy dự án.' })
+        return
+      }
+      response.json({ project: result.rows[0] })
+    }),
+  )
+
+  router.delete(
+    '/projects/:projectId',
+    asyncRoute(async (request, response) => {
+      const ownerId = request.authenticatedUser?.id
+      const projectId = request.params.projectId
+      if (!ownerId) {
+        response.status(401).json({
+          error: 'unauthorized',
+          message: 'Vui lòng đăng nhập để tiếp tục.',
+        })
+        return
+      }
+      if (typeof projectId !== 'string' || !uuidPattern.test(projectId)) {
+        response.status(400).json({ error: 'invalid_project', message: 'Dự án không hợp lệ.' })
+        return
+      }
+      const result = await pool.query(
+        `UPDATE projects
+         SET archived_at = now(), updated_at = now()
+         WHERE id = $1 AND owner_user_id = $2 AND group_id IS NULL
+           AND archived_at IS NULL
+         RETURNING id`,
+        [projectId, ownerId],
+      )
+      if (!result.rows[0]) {
+        response.status(404).json({ error: 'project_not_found', message: 'Không tìm thấy dự án.' })
+        return
+      }
+      response.status(204).end()
+    }),
+  )
+
+  router.get(
+    '/projects/:projectId/tasks',
+    asyncRoute(async (request, response) => {
+      const ownerId = request.authenticatedUser?.id
+      const projectId = request.params.projectId
+      if (!ownerId) {
+        response.status(401).json({
+          error: 'unauthorized',
+          message: 'Vui lòng đăng nhập để tiếp tục.',
+        })
+        return
+      }
+      if (typeof projectId !== 'string' || !uuidPattern.test(projectId)) {
+        response.status(400).json({ error: 'invalid_project', message: 'Dự án không hợp lệ.' })
+        return
+      }
+      const result = await pool.query(
+        `SELECT task.id, task.title, task.description, task.status, task.priority,
+           task.start_date, task.started_at, task.due_at, task.completed_at,
+           task.created_at, task.updated_at, task.parent_task_id,
+           (SELECT count(*)::integer FROM tasks child
+            WHERE child.parent_task_id = task.id AND child.archived_at IS NULL) AS child_count,
+           '[]'::json AS labels
+         FROM tasks task
+         JOIN projects project ON project.id = task.project_id
+         WHERE task.project_id = $1
+           AND task.owner_user_id = $2
+           AND task.group_id IS NULL
+           AND task.archived_at IS NULL
+           AND project.owner_user_id = $2
+           AND project.group_id IS NULL
+           AND project.archived_at IS NULL
+         ORDER BY task.parent_task_id NULLS FIRST, task.created_at`,
+        [projectId, ownerId],
+      )
+      response.json({ tasks: result.rows })
+    }),
+  )
+
+  router.post(
+    '/projects/:projectId/tasks',
+    asyncRoute(async (request, response) => {
+      const ownerId = request.authenticatedUser?.id
+      const projectId = request.params.projectId
+      if (!ownerId) {
+        response.status(401).json({
+          error: 'unauthorized',
+          message: 'Vui lòng đăng nhập để tiếp tục.',
+        })
+        return
+      }
+      if (typeof projectId !== 'string' || !uuidPattern.test(projectId)) {
+        response.status(400).json({ error: 'invalid_project', message: 'Dự án không hợp lệ.' })
+        return
+      }
+      const parsed = parseTaskInput(request.body, false)
+      if (!parsed.input?.title) {
+        response.status(400).json({
+          error: 'invalid_task',
+          message: parsed.message ?? 'Dữ liệu công việc không hợp lệ.',
+        })
+        return
+      }
+      if (
+        parsed.input.projectId !== undefined &&
+        parsed.input.projectId !== projectId
+      ) {
+        response.status(400).json({
+          error: 'invalid_task_project',
+          message: 'Không thể tạo công việc trong một dự án khác.',
+        })
+        return
+      }
+      const project = await pool.query(
+        `SELECT id FROM projects
+         WHERE id = $1 AND owner_user_id = $2 AND group_id IS NULL
+           AND archived_at IS NULL`,
+        [projectId, ownerId],
+      )
+      if (!project.rows[0]) {
+        response.status(404).json({ error: 'project_not_found', message: 'Không tìm thấy dự án.' })
+        return
+      }
+      if (parsed.input.parentTaskId) {
+        const parent = await pool.query(
+          `SELECT id FROM tasks
+           WHERE id = $1 AND project_id = $2 AND owner_user_id = $3
+             AND group_id IS NULL AND archived_at IS NULL`,
+          [parsed.input.parentTaskId, projectId, ownerId],
+        )
+        if (!parent.rows[0]) {
+          response.status(400).json({
+            error: 'invalid_task_parent',
+            message: 'Công việc cha phải đang hoạt động trong cùng dự án.',
+          })
+          return
+        }
+      }
+      const input = parsed.input
+      const result = await pool.query(
+        `INSERT INTO tasks (
+           title, description, status, priority, start_date, due_at,
+           started_at, completed_at, created_by_user_id, owner_user_id,
+           project_id, parent_task_id
+         )
+         VALUES (
+           $1, $2, $3, $4, $5::date, $6::timestamptz,
+           CASE WHEN $3 = 'in_progress' THEN now() ELSE NULL END,
+           CASE WHEN $3 = 'done' THEN now() ELSE NULL END,
+           $7, $7, $8, $9
+         )
+         RETURNING id, title, description, status, priority, start_date,
+           started_at, due_at, completed_at, created_at, updated_at,
+           project_id, parent_task_id`,
+        [
+          input.title,
+          input.description ?? null,
+          input.status ?? 'todo',
+          input.priority ?? 'medium',
+          input.startDate ?? null,
+          input.dueAt ?? null,
+          ownerId,
+          projectId,
+          input.parentTaskId ?? null,
+        ],
+      )
+      response.status(201).json({ task: result.rows[0] })
+    }),
+  )
 
   router.get(
     '/',
@@ -336,6 +755,7 @@ export function createTaskRouter(
       const whereClause = `
          task.owner_user_id = $1
          AND task.group_id IS NULL
+         AND task.project_id IS NULL
          AND task.archived_at IS NULL
          AND ($2::text IS NULL OR task.status = $2)
          AND ($3::text IS NULL OR task.priority = $3)
@@ -376,7 +796,8 @@ export function createTaskRouter(
              FROM tasks
              WHERE owner_user_id = $1
                AND group_id IS NULL
-               AND archived_at IS NULL`,
+                 AND project_id IS NULL
+                 AND archived_at IS NULL`,
             [ownerId],
           ),
         ])
@@ -458,6 +879,13 @@ export function createTaskRouter(
         return
       }
       const input = parsed.input
+      if (input.projectId !== undefined || input.parentTaskId !== undefined) {
+        response.status(400).json({
+          error: 'invalid_task_project',
+          message: 'Hãy tạo công việc thuộc dự án từ trang dự án.',
+        })
+        return
+      }
       const result = await pool.query<TaskRow>(
         `INSERT INTO tasks (
            title, description, status, priority, start_date, due_at,
@@ -523,19 +951,100 @@ export function createTaskRouter(
         })
         return
       }
-      const columns: Record<keyof TaskInput, string> = {
+      if (parsed.input.projectId !== undefined) {
+        response.status(400).json({
+          error: 'invalid_task_project',
+          message: 'Không thể chuyển công việc giữa các dự án sau khi tạo.',
+        })
+        return
+      }
+      const currentTask = await pool.query<{
+        project_id: string | null
+      }>(
+        `SELECT project_id
+         FROM tasks
+         WHERE id = $1 AND owner_user_id = $2 AND group_id IS NULL
+           AND archived_at IS NULL`,
+        [taskId, ownerId],
+      )
+      if (!currentTask.rows[0]) {
+        response.status(404).json({
+          error: 'task_not_found',
+          message: 'Không tìm thấy công việc.',
+        })
+        return
+      }
+      const projectId = currentTask.rows[0].project_id
+      if (parsed.input.status !== undefined && projectId) {
+        const children = await pool.query(
+          `SELECT 1 FROM tasks
+           WHERE parent_task_id = $1 AND archived_at IS NULL
+           LIMIT 1`,
+          [taskId],
+        )
+        if (children.rows[0]) {
+          response.status(400).json({
+            error: 'derived_task_status',
+            message: 'Trạng thái công việc cha được tính từ các công việc con.',
+          })
+          return
+        }
+      }
+      if ('parentTaskId' in parsed.input) {
+        if (!projectId && parsed.input.parentTaskId !== null) {
+          response.status(400).json({
+            error: 'invalid_task_parent',
+            message: 'Chỉ công việc thuộc dự án mới có thể có công việc con.',
+          })
+          return
+        }
+        if (parsed.input.parentTaskId) {
+          const parent = await pool.query(
+            `WITH RECURSIVE descendants(id) AS (
+               SELECT id FROM tasks
+               WHERE parent_task_id = $1 AND archived_at IS NULL
+               UNION
+               SELECT child.id FROM tasks child
+               JOIN descendants parent ON child.parent_task_id = parent.id
+               WHERE child.archived_at IS NULL
+             )
+             SELECT parent.id
+             FROM tasks parent
+             WHERE parent.id = $2
+               AND parent.project_id = $3
+               AND parent.owner_user_id = $4
+               AND parent.group_id IS NULL
+               AND parent.archived_at IS NULL
+               AND parent.id <> $1
+               AND NOT EXISTS (SELECT 1 FROM descendants WHERE id = parent.id)`,
+            [taskId, parsed.input.parentTaskId, projectId, ownerId],
+          )
+          if (!parent.rows[0]) {
+            response.status(400).json({
+              error: 'invalid_task_parent',
+              message: 'Công việc cha phải trong cùng dự án và không tạo vòng lặp.',
+            })
+            return
+          }
+        }
+      }
+      const columns: Partial<Record<keyof TaskInput, string>> = {
         title: 'title',
         description: 'description',
         status: 'status',
         priority: 'priority',
         startDate: 'start_date',
         dueAt: 'due_at',
+        parentTaskId: 'parent_task_id',
       }
       const values: Array<string | null> = [taskId, ownerId]
       const assignments = entries.map(([key, value]) => {
         values.push(value as string | null)
         const parameter = `$${values.length}`
         const column = columns[key as keyof TaskInput]
+        if (!column) {
+          throw new Error(`Unsupported task update field: ${key}`)
+        }
         if (column === 'status') {
           return `status = ${parameter},
              started_at = CASE
@@ -561,6 +1070,9 @@ export function createTaskRouter(
            AND archived_at IS NULL
          RETURNING id, title, description, status, priority, start_date,
            started_at, due_at, completed_at, created_at, updated_at,
+           project_id, parent_task_id,
+           (SELECT count(*)::integer FROM tasks child
+            WHERE child.parent_task_id = tasks.id AND child.archived_at IS NULL) AS child_count,
            COALESCE((
              SELECT json_agg(json_build_object(
                'id', label.id, 'name', label.name, 'color', label.color
@@ -605,13 +1117,20 @@ export function createTaskRouter(
         return
       }
       const result = await pool.query(
-        `UPDATE tasks
+        `WITH RECURSIVE task_tree(id) AS (
+           SELECT id FROM tasks
+           WHERE id = $1 AND owner_user_id = $2
+             AND group_id IS NULL AND archived_at IS NULL
+           UNION ALL
+           SELECT child.id
+           FROM tasks child
+           JOIN task_tree parent ON child.parent_task_id = parent.id
+           WHERE child.archived_at IS NULL
+         )
+         UPDATE tasks task
          SET archived_at = now(), updated_at = now()
-         WHERE id = $1
-           AND owner_user_id = $2
-           AND group_id IS NULL
-           AND archived_at IS NULL
-         RETURNING id`,
+         WHERE task.id IN (SELECT id FROM task_tree)
+         RETURNING task.id`,
         [taskId, ownerId],
       )
       if (!result.rows[0]) {
@@ -621,6 +1140,59 @@ export function createTaskRouter(
         })
         return
       }
+      response.status(204).end()
+    }),
+  )
+
+  router.post(
+    '/:taskId/restore',
+    asyncRoute(async (request, response) => {
+      const ownerId = request.authenticatedUser?.id
+      const taskId =
+        typeof request.params.taskId === 'string' ? request.params.taskId : ''
+      if (!ownerId) {
+        response.status(401).json({
+          error: 'unauthorized',
+          message: 'Vui lòng đăng nhập để tiếp tục.',
+        })
+        return
+      }
+      if (!uuidPattern.test(taskId)) {
+        response.status(404).json({
+          error: 'task_not_found',
+          message: 'Không tìm thấy công việc đã lưu trữ.',
+        })
+        return
+      }
+      const task = await pool.query<{ archived_at: Date | string }>(
+        `SELECT archived_at
+         FROM tasks
+         WHERE id = $1 AND owner_user_id = $2 AND group_id IS NULL
+           AND archived_at IS NOT NULL`,
+        [taskId, ownerId],
+      )
+      if (!task.rows[0]) {
+        response.status(404).json({
+          error: 'task_not_found',
+          message: 'Không tìm thấy công việc đã lưu trữ.',
+        })
+        return
+      }
+      await pool.query(
+        `WITH RECURSIVE task_tree(id) AS (
+           SELECT id FROM tasks
+           WHERE id = $1 AND owner_user_id = $2 AND archived_at = $3
+           UNION ALL
+           SELECT child.id
+           FROM tasks child
+           JOIN task_tree parent ON child.parent_task_id = parent.id
+           WHERE child.archived_at = $3
+         )
+         UPDATE tasks task
+         SET archived_at = NULL, updated_at = now()
+         WHERE task.id IN (SELECT id FROM task_tree)`,
+        [taskId, ownerId, task.rows[0].archived_at],
+      )
       response.status(204).end()
     }),
   )
