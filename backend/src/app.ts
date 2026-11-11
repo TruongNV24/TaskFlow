@@ -7,6 +7,7 @@ import type { Pool } from 'pg'
 import { createAuthRouter } from './auth-routes.js'
 import { createAuthService, type AuthService } from './auth.js'
 import { checkDatabaseReadiness, getDatabasePool } from './database.js'
+import { createDashboardRouter } from './dashboard-routes.js'
 import { createVerificationEmailSender } from './email.js'
 import { createGroupRouter } from './group-routes.js'
 import { createNotificationRouter } from './notification-routes.js'
@@ -203,6 +204,10 @@ export function createApp(options: AppOptions = {}) {
   )
 
   if (pool) {
+    app.use(
+      '/api/dashboard',
+      createDashboardRouter(pool, authService, cookieOptions),
+    )
     app.use(
       '/api/groups',
       createGroupRouter(pool, authService, cookieOptions, {

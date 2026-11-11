@@ -190,6 +190,7 @@ function parseProjectInput(
     description?: string | null
     startDate?: string | null
     dueAt?: string | null
+    status?: 'active' | 'completed'
   }
   message?: string
 } {
@@ -201,6 +202,7 @@ function parseProjectInput(
     description?: string | null
     startDate?: string | null
     dueAt?: string | null
+    status?: 'active' | 'completed'
   } = {}
   if ('name' in body) {
     if (
@@ -236,6 +238,12 @@ function parseProjectInput(
     }
     input.dueAt =
       typeof body.dueAt === 'string' ? new Date(body.dueAt).toISOString() : null
+  }
+  if ('status' in body) {
+    if (body.status !== 'active' && body.status !== 'completed') {
+      return { message: 'Trạng thái dự án không hợp lệ.' }
+    }
+    input.status = body.status
   }
   return { input }
 }
@@ -331,6 +339,21 @@ export function createTaskRouter(
         return
       }
 
+      const archivedValue = getSingleQueryValue(request.query.archived)
+      if (
+        (request.query.archived !== undefined &&
+          !hasSingleQueryValue(request.query.archived)) ||
+        (archivedValue !== undefined &&
+          archivedValue !== 'true' &&
+          archivedValue !== 'false')
+      ) {
+        response.status(400).json({
+          error: 'invalid_query',
+          message: 'Bộ lọc dự án đã lưu trữ không hợp lệ.',
+        })
+        return
+      }
+      const archived = archivedValue === 'true'
       const result = await pool.query(
         `SELECT p.id, p.name, p.description, p.start_date, p.due_at,
            p.status, p.completed_at, p.created_at, p.updated_at,
@@ -354,9 +377,10 @@ export function createTaskRouter(
          ) progress
          WHERE p.owner_user_id = $1
            AND p.group_id IS NULL
-           AND p.archived_at IS NULL
+           AND (($2::boolean AND p.archived_at IS NOT NULL)
+             OR (NOT $2::boolean AND p.archived_at IS NULL))
          ORDER BY p.updated_at DESC`,
-        [ownerId],
+        [ownerId, archived],
       )
       response.json({ projects: result.rows })
     }),
@@ -383,9 +407,11 @@ export function createTaskRouter(
       }
       const result = await pool.query(
         `INSERT INTO projects (
-           name, description, start_date, due_at, created_by_user_id, owner_user_id, group_id
+           name, description, start_date, due_at, created_by_user_id, owner_user_id,
+           group_id, status, completed_at
          )
-         VALUES ($1, $2, $3::date, $4::timestamptz, $5, $5, NULL)
+         VALUES ($1, $2, $3::date, $4::timestamptz, $5, $5, NULL,
+           $6, CASE WHEN $6 = 'completed' THEN now() ELSE NULL END)
          RETURNING id, name, description, start_date, due_at, status, completed_at,
            created_at, updated_at`,
         [
@@ -394,6 +420,7 @@ export function createTaskRouter(
           parsed.input.startDate ?? null,
           parsed.input.dueAt ?? null,
           ownerId,
+          parsed.input.status ?? 'active',
         ],
       )
       response.status(201).json({ project: result.rows[0] })
@@ -418,8 +445,25 @@ export function createTaskRouter(
       }
       const result = await pool.query(
         `SELECT id, name, description, start_date, due_at, status, completed_at,
-           created_at, updated_at
+           created_at, updated_at,
+           progress.task_total, progress.task_completed,
+           CASE WHEN progress.task_total = 0 THEN NULL
+             ELSE round(progress.task_completed::numeric * 100 / progress.task_total)::integer
+           END AS progress
          FROM projects
+         CROSS JOIN LATERAL (
+           SELECT count(*)::integer AS task_total,
+             count(*) FILTER (WHERE task.status = 'done')::integer AS task_completed
+           FROM tasks task
+           WHERE task.project_id = projects.id
+             AND task.owner_user_id = $2
+             AND task.group_id IS NULL
+             AND task.archived_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM tasks child
+               WHERE child.parent_task_id = task.id AND child.archived_at IS NULL
+             )
+         ) progress
          WHERE id = $1 AND owner_user_id = $2 AND group_id IS NULL
            AND archived_at IS NULL
          LIMIT 1`,
@@ -462,6 +506,7 @@ export function createTaskRouter(
         description: 'description',
         startDate: 'start_date',
         dueAt: 'due_at',
+        status: 'status',
       } as const
       const values: Array<string | null> = [projectId, ownerId]
       const updates = Object.entries(parsed.input).map(([key, value]) => {
@@ -473,6 +518,12 @@ export function createTaskRouter(
             ? `${column} = $${values.length}::timestamptz`
             : `${column} = $${values.length}`
       })
+      if (parsed.input.status !== undefined) {
+        const statusIndex = values.length
+        updates.push(
+          `completed_at = CASE WHEN $${statusIndex} = 'completed' THEN COALESCE(completed_at, now()) ELSE NULL END`,
+        )
+      }
       const result = await pool.query(
         `UPDATE projects
          SET ${updates.join(', ')}, updated_at = now()
@@ -522,6 +573,41 @@ export function createTaskRouter(
     }),
   )
 
+  router.post(
+    '/projects/:projectId/restore',
+    asyncRoute(async (request, response) => {
+      const ownerId = request.authenticatedUser?.id
+      const projectId = request.params.projectId
+      if (!ownerId) {
+        response.status(401).json({
+          error: 'unauthorized',
+          message: 'Vui lòng đăng nhập để tiếp tục.',
+        })
+        return
+      }
+      if (typeof projectId !== 'string' || !uuidPattern.test(projectId)) {
+        response.status(400).json({ error: 'invalid_project', message: 'Dự án không hợp lệ.' })
+        return
+      }
+      const result = await pool.query(
+        `UPDATE projects
+         SET archived_at = NULL, updated_at = now()
+         WHERE id = $1 AND owner_user_id = $2 AND group_id IS NULL
+           AND archived_at IS NOT NULL
+         RETURNING id`,
+        [projectId, ownerId],
+      )
+      if (!result.rows[0]) {
+        response.status(404).json({
+          error: 'project_not_found',
+          message: 'Không tìm thấy dự án đã lưu trữ.',
+        })
+        return
+      }
+      response.status(204).end()
+    }),
+  )
+
   router.get(
     '/projects/:projectId/tasks',
     asyncRoute(async (request, response) => {
@@ -538,6 +624,21 @@ export function createTaskRouter(
         response.status(400).json({ error: 'invalid_project', message: 'Dự án không hợp lệ.' })
         return
       }
+      const archivedValue = getSingleQueryValue(request.query.archived)
+      if (
+        (request.query.archived !== undefined &&
+          !hasSingleQueryValue(request.query.archived)) ||
+        (archivedValue !== undefined &&
+          archivedValue !== 'true' &&
+          archivedValue !== 'false')
+      ) {
+        response.status(400).json({
+          error: 'invalid_query',
+          message: 'Bộ lọc công việc đã lưu trữ không hợp lệ.',
+        })
+        return
+      }
+      const archived = archivedValue === 'true'
       const result = await pool.query(
         `SELECT task.id, task.title, task.description, task.status, task.priority,
            task.start_date, task.started_at, task.due_at, task.completed_at,
@@ -550,12 +651,13 @@ export function createTaskRouter(
          WHERE task.project_id = $1
            AND task.owner_user_id = $2
            AND task.group_id IS NULL
-           AND task.archived_at IS NULL
+           AND (($3::boolean AND task.archived_at IS NOT NULL)
+             OR (NOT $3::boolean AND task.archived_at IS NULL))
            AND project.owner_user_id = $2
            AND project.group_id IS NULL
            AND project.archived_at IS NULL
          ORDER BY task.parent_task_id NULLS FIRST, task.created_at`,
-        [projectId, ownerId],
+        [projectId, ownerId, archived],
       )
       response.json({ tasks: result.rows })
     }),
@@ -674,6 +776,7 @@ export function createTaskRouter(
         ['pageSize', request.query.pageSize],
         ['dayStart', request.query.dayStart],
         ['dayEnd', request.query.dayEnd],
+        ['archived', request.query.archived],
       ] as const
 
       if (
@@ -697,7 +800,9 @@ export function createTaskRouter(
       )
       const dayStart = getSingleQueryValue(request.query.dayStart)
       const dayEnd = getSingleQueryValue(request.query.dayEnd)
-      const values: Array<string | number | null> = [
+      const archivedValue = getSingleQueryValue(request.query.archived)
+      const archived = archivedValue === 'true'
+      const values: Array<string | number | null | boolean> = [
         ownerId,
         status ?? null,
         priority ?? null,
@@ -711,6 +816,9 @@ export function createTaskRouter(
         (priority && !taskPriorities.includes(priority as TaskPriority)) ||
         search.length > 200 ||
         !['due', 'priority', 'created'].includes(sort) ||
+        (archivedValue !== undefined &&
+          archivedValue !== 'true' &&
+          archivedValue !== 'false') ||
         !Number.isInteger(pageValue) ||
         pageValue < 1 ||
         !Number.isInteger(pageSizeValue) ||
@@ -749,6 +857,8 @@ export function createTaskRouter(
       if (view === 'today') {
         values.push(dayStart ?? null, dayEnd ?? null)
       }
+      const archivedIndex = values.length + 1
+      values.push(archived)
       const filterValues = [...values]
       const limitIndex = values.length + 1
       values.push(pageSizeValue, (pageValue - 1) * pageSizeValue)
@@ -756,7 +866,8 @@ export function createTaskRouter(
          task.owner_user_id = $1
          AND task.group_id IS NULL
          AND task.project_id IS NULL
-         AND task.archived_at IS NULL
+         AND (($${archivedIndex}::boolean AND task.archived_at IS NOT NULL)
+           OR (NOT $${archivedIndex}::boolean AND task.archived_at IS NULL))
          AND ($2::text IS NULL OR task.status = $2)
          AND ($3::text IS NULL OR task.priority = $3)
          AND ($${searchIndex}::text IS NULL OR (
@@ -797,8 +908,9 @@ export function createTaskRouter(
              WHERE owner_user_id = $1
                AND group_id IS NULL
                  AND project_id IS NULL
-                 AND archived_at IS NULL`,
-            [ownerId],
+                 AND (($2::boolean AND archived_at IS NOT NULL)
+                   OR (NOT $2::boolean AND archived_at IS NULL))`,
+            [ownerId, archived],
           ),
         ])
 
@@ -879,27 +991,46 @@ export function createTaskRouter(
         return
       }
       const input = parsed.input
-      if (input.projectId !== undefined || input.parentTaskId !== undefined) {
+      if (input.projectId !== undefined) {
         response.status(400).json({
           error: 'invalid_task_project',
           message: 'Hãy tạo công việc thuộc dự án từ trang dự án.',
         })
         return
       }
+      if (input.parentTaskId) {
+        const parent = await pool.query(
+          `SELECT id FROM tasks
+           WHERE id = $1 AND owner_user_id = $2
+             AND group_id IS NULL AND project_id IS NULL
+             AND archived_at IS NULL`,
+          [input.parentTaskId, ownerId],
+        )
+        if (!parent.rows[0]) {
+          response.status(400).json({
+            error: 'invalid_task_parent',
+            message: 'Công việc cha phải là công việc cá nhân đang hoạt động.',
+          })
+          return
+        }
+      }
       const result = await pool.query<TaskRow>(
         `INSERT INTO tasks (
            title, description, status, priority, start_date, due_at,
            started_at, completed_at,
-           created_by_user_id, owner_user_id
+           created_by_user_id, owner_user_id, parent_task_id
          )
          VALUES (
            $1, $2, $3, $4, $5::date, $6,
            CASE WHEN $3 = 'in_progress' THEN now() ELSE NULL END,
            CASE WHEN $3 = 'done' THEN now() ELSE NULL END,
-           $7, $7
+           $7, $7, $8
          )
          RETURNING id, title, description, status, priority, start_date,
            started_at, due_at, completed_at, created_at, updated_at,
+           project_id, parent_task_id,
+           (SELECT count(*)::integer FROM tasks child
+            WHERE child.parent_task_id = tasks.id AND child.archived_at IS NULL) AS child_count,
            '[]'::json AS labels`,
         [
           input.title,
@@ -909,6 +1040,7 @@ export function createTaskRouter(
           input.startDate ?? null,
           input.dueAt ?? null,
           ownerId,
+          input.parentTaskId ?? null,
         ],
       )
       response.status(201).json({ task: result.rows[0] })
@@ -960,8 +1092,9 @@ export function createTaskRouter(
       }
       const currentTask = await pool.query<{
         project_id: string | null
+        status: TaskStatus
       }>(
-        `SELECT project_id
+        `SELECT project_id, status
          FROM tasks
          WHERE id = $1 AND owner_user_id = $2 AND group_id IS NULL
            AND archived_at IS NULL`,
@@ -975,7 +1108,10 @@ export function createTaskRouter(
         return
       }
       const projectId = currentTask.rows[0].project_id
-      if (parsed.input.status !== undefined && projectId) {
+      if (
+        parsed.input.status !== undefined &&
+        parsed.input.status !== currentTask.rows[0].status
+      ) {
         const children = await pool.query(
           `SELECT 1 FROM tasks
            WHERE parent_task_id = $1 AND archived_at IS NULL
@@ -991,13 +1127,6 @@ export function createTaskRouter(
         }
       }
       if ('parentTaskId' in parsed.input) {
-        if (!projectId && parsed.input.parentTaskId !== null) {
-          response.status(400).json({
-            error: 'invalid_task_parent',
-            message: 'Chỉ công việc thuộc dự án mới có thể có công việc con.',
-          })
-          return
-        }
         if (parsed.input.parentTaskId) {
           const parent = await pool.query(
             `WITH RECURSIVE descendants(id) AS (
@@ -1011,7 +1140,7 @@ export function createTaskRouter(
              SELECT parent.id
              FROM tasks parent
              WHERE parent.id = $2
-               AND parent.project_id = $3
+               AND parent.project_id IS NOT DISTINCT FROM $3::uuid
                AND parent.owner_user_id = $4
                AND parent.group_id IS NULL
                AND parent.archived_at IS NULL
@@ -1164,11 +1293,18 @@ export function createTaskRouter(
         })
         return
       }
-      const task = await pool.query<{ archived_at: Date | string }>(
-        `SELECT archived_at
-         FROM tasks
-         WHERE id = $1 AND owner_user_id = $2 AND group_id IS NULL
-           AND archived_at IS NOT NULL`,
+      const task = await pool.query<{
+        archived_at: Date | string
+        parent_archived_at: Date | string | null
+        project_archived_at: Date | string | null
+      }>(
+        `SELECT task.archived_at, parent.archived_at AS parent_archived_at,
+           project.archived_at AS project_archived_at
+         FROM tasks task
+         LEFT JOIN tasks parent ON parent.id = task.parent_task_id
+         LEFT JOIN projects project ON project.id = task.project_id
+         WHERE task.id = $1 AND task.owner_user_id = $2 AND task.group_id IS NULL
+           AND task.archived_at IS NOT NULL`,
         [taskId, ownerId],
       )
       if (!task.rows[0]) {
@@ -1178,21 +1314,41 @@ export function createTaskRouter(
         })
         return
       }
-      await pool.query(
+      if (
+        task.rows[0].parent_archived_at !== null ||
+        task.rows[0].project_archived_at !== null
+      ) {
+        response.status(409).json({
+          error: 'restore_parent_archived',
+          message: 'Khôi phục dự án hoặc công việc cha trước khi khôi phục công việc này.',
+        })
+        return
+      }
+      const restored = await pool.query(
         `WITH RECURSIVE task_tree(id) AS (
            SELECT id FROM tasks
-           WHERE id = $1 AND owner_user_id = $2 AND archived_at = $3
+           WHERE id = $1 AND owner_user_id = $2 AND archived_at IS NOT NULL
            UNION ALL
            SELECT child.id
            FROM tasks child
            JOIN task_tree parent ON child.parent_task_id = parent.id
-           WHERE child.archived_at = $3
+           WHERE child.archived_at = (
+             SELECT root.archived_at FROM tasks root
+             WHERE root.id = $1 AND root.owner_user_id = $2
+           )
          )
          UPDATE tasks task
          SET archived_at = NULL, updated_at = now()
          WHERE task.id IN (SELECT id FROM task_tree)`,
-        [taskId, ownerId, task.rows[0].archived_at],
+        [taskId, ownerId],
       )
+      if (!restored.rowCount) {
+        response.status(409).json({
+          error: 'restore_failed',
+          message: 'Công việc đã thay đổi. Hãy tải lại danh sách rồi thử lại.',
+        })
+        return
+      }
       response.status(204).end()
     }),
   )

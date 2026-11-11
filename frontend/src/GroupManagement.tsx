@@ -247,6 +247,8 @@ export default function GroupManagement({
   const [projectTasks, setProjectTasks] = useState<GroupTask[]>([])
   const [activities, setActivities] = useState<GroupActivity[]>([])
   const [projectTab, setProjectTab] = useState<'overview' | 'tasks' | 'members' | 'activity'>('overview')
+  const [showArchivedTasks, setShowArchivedTasks] = useState(false)
+  const [showArchivedProjects, setShowArchivedProjects] = useState(false)
   const [projectTaskSearch, setProjectTaskSearch] = useState('')
   const [projectTaskStatus, setProjectTaskStatus] = useState('')
   const [projectForm, setProjectForm] = useState({ name: '', description: '', startDate: '', dueAt: '' })
@@ -332,9 +334,9 @@ export default function GroupManagement({
       const [groupResponse, membersResponse, projectsResponse, invitationsResponse, tasksResponse, activityResponse] = await Promise.all([
         fetch(`/api/groups/${groupId}`, { credentials: 'include' }),
         fetch(`/api/groups/${groupId}/members`, { credentials: 'include' }),
-        fetch(`/api/groups/${groupId}/projects`, { credentials: 'include' }),
+        fetch(`/api/groups/${groupId}/projects?archived=${showArchivedProjects}`, { credentials: 'include' }),
         fetch(`/api/groups/${groupId}/invitations`, { credentials: 'include' }),
-        fetch(`/api/groups/${groupId}/tasks`, { credentials: 'include' }),
+        fetch(`/api/groups/${groupId}/tasks?archived=${showArchivedTasks}`, { credentials: 'include' }),
         fetch(`/api/groups/${groupId}/activity`, { credentials: 'include' }),
       ])
 
@@ -374,7 +376,7 @@ export default function GroupManagement({
       const [projectResponse, membersResponse, tasksResponse, activityResponse] = await Promise.all([
         fetch(`/api/groups/${groupId}/projects/${projectId}`, { credentials: 'include' }),
         fetch(`/api/groups/${groupId}/projects/${projectId}/members`, { credentials: 'include' }),
-        fetch(`/api/groups/${groupId}/tasks?projectId=${encodeURIComponent(projectId)}`, { credentials: 'include' }),
+        fetch(`/api/groups/${groupId}/tasks?projectId=${encodeURIComponent(projectId)}&archived=${showArchivedTasks}`, { credentials: 'include' }),
         fetch(`/api/groups/${groupId}/activity?projectId=${encodeURIComponent(projectId)}`, { credentials: 'include' }),
       ])
       if (!projectResponse.ok) {
@@ -587,6 +589,73 @@ export default function GroupManagement({
       await loadGroupDetail(selectedGroupId)
     } catch (error) {
       setDetailError(error instanceof Error ? error.message : 'Không thể lưu trữ project.')
+    }
+  }
+
+  async function restoreProject(project: GroupProject) {
+    if (!selectedGroupId) return
+    try {
+      const response = await fetch(
+        `/api/groups/${selectedGroupId}/projects/${project.id}/restore`,
+        { method: 'POST', credentials: 'include' },
+      )
+      if (!response.ok) throw new Error(await readApiError(response, 'Không thể khôi phục project.'))
+      setToast('Đã khôi phục project.')
+      await loadGroupDetail(selectedGroupId)
+    } catch (error) {
+      setDetailError(error instanceof Error ? error.message : 'Không thể khôi phục project.')
+    }
+  }
+
+  async function restoreTask(task: GroupTask) {
+    if (!selectedGroupId) return
+    try {
+      const response = await fetch(
+        `/api/groups/${selectedGroupId}/tasks/${task.id}/restore`,
+        { method: 'POST', credentials: 'include' },
+      )
+      if (!response.ok) throw new Error(await readApiError(response, 'Không thể khôi phục công việc.'))
+      setToast('Đã khôi phục công việc.')
+      await refreshTaskList()
+    } catch (error) {
+      setDetailError(error instanceof Error ? error.message : 'Không thể khôi phục công việc.')
+    }
+  }
+
+  async function toggleArchivedTasks() {
+    if (!selectedGroupId) return
+    const archived = !showArchivedTasks
+    setShowArchivedTasks(archived)
+    const query = selectedProject
+      ? `?projectId=${encodeURIComponent(selectedProject.id)}&archived=${archived}`
+      : `?archived=${archived}`
+    try {
+      const response = await fetch(`/api/groups/${selectedGroupId}/tasks${query}`, {
+        credentials: 'include',
+      })
+      if (!response.ok) throw new Error(await readApiError(response, 'Không thể tải công việc.'))
+      const result: { tasks: GroupTask[] } = await response.json()
+      if (selectedProject) setProjectTasks(result.tasks)
+      else setGroupTasks(result.tasks)
+    } catch (error) {
+      setDetailError(error instanceof Error ? error.message : 'Không thể tải công việc.')
+    }
+  }
+
+  async function toggleArchivedProjects() {
+    if (!selectedGroupId) return
+    const archived = !showArchivedProjects
+    setShowArchivedProjects(archived)
+    try {
+      const response = await fetch(
+        `/api/groups/${selectedGroupId}/projects?archived=${archived}`,
+        { credentials: 'include' },
+      )
+      if (!response.ok) throw new Error(await readApiError(response, 'Không thể tải project.'))
+      const result: { projects: GroupProject[] } = await response.json()
+      setProjects(result.projects)
+    } catch (error) {
+      setDetailError(error instanceof Error ? error.message : 'Không thể tải project.')
     }
   }
 
@@ -1246,7 +1315,7 @@ export default function GroupManagement({
                       {assignee.id === user.id ? 'Phần việc của bạn: ' : ''}
                       {assignmentStatusLabels[assignee.status]}
                     </span>
-                    {!hasChildren && (
+                    {!hasChildren && !showArchivedTasks && (
                       <button
                         type="button"
                         className="task-status-action"
@@ -1279,15 +1348,25 @@ export default function GroupManagement({
             ))}
           </div>
           <div className="group-action-list">
-            <button type="button" className="button button--secondary button--small" onClick={() => void openComments(task)}>Bình luận</button>
-            {canManageTask && (
+            {showArchivedTasks ? (
+              canManageTask && (
+                <button type="button" className="button button--secondary button--small" onClick={() => void restoreTask(task)}>
+                  Khôi phục
+                </button>
+              )
+            ) : (
               <>
-                {selectedProject && (
-                  <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('create', undefined, task)}>+ Công việc con</button>
+                <button type="button" className="button button--secondary button--small" onClick={() => void openComments(task)}>Bình luận</button>
+                {canManageTask && (
+                  <>
+                    {selectedProject && (
+                      <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('create', undefined, task)}>+ Công việc con</button>
+                    )}
+                    <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('assign', task)}>Giao lại</button>
+                    <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('edit', task)}>Chỉnh sửa</button>
+                    <button type="button" className="button button--secondary button--small" onClick={() => void archiveTask(task)}>Lưu trữ</button>
+                  </>
                 )}
-                <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('assign', task)}>Giao lại</button>
-                <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('edit', task)}>Chỉnh sửa</button>
-                <button type="button" className="button button--secondary button--small" onClick={() => void archiveTask(task)}>Lưu trữ</button>
               </>
             )}
           </div>
@@ -1427,7 +1506,7 @@ export default function GroupManagement({
               {projectCanManage && (
                 <button type="button" className="button button--secondary" onClick={() => openProjectEditor(selectedProject)}>Chỉnh sửa</button>
               )}
-              {canManageGroup && (
+              {projectCanManage && (
                 <button type="button" className="button button--secondary" onClick={() => void archiveProject(selectedProject)}>Lưu trữ</button>
               )}
             </div>
@@ -1494,8 +1573,13 @@ export default function GroupManagement({
           {projectTab === 'tasks' && (
             <>
               <div className="project-toolbar project-task-toolbar">
-                <p className="page-description">Các công việc chưa lưu trữ thuộc riêng project này.</p>
-                {projectCanManage && <button type="button" className="button button--primary" onClick={() => openTaskEditor('create')}>+ Tạo công việc</button>}
+                <p className="page-description">{showArchivedTasks ? 'Các công việc đã lưu trữ thuộc riêng project này.' : 'Các công việc chưa lưu trữ thuộc riêng project này.'}</p>
+                <div className="group-action-list">
+                  <button type="button" className="button button--secondary" aria-pressed={showArchivedTasks} onClick={() => void toggleArchivedTasks()}>
+                    {showArchivedTasks ? 'Đang xem lưu trữ' : 'Công việc đã lưu trữ'}
+                  </button>
+                  {!showArchivedTasks && projectCanManage && <button type="button" className="button button--primary" onClick={() => openTaskEditor('create')}>+ Tạo công việc</button>}
+                </div>
               </div>
               <div className="project-task-filters">
                 <input
@@ -1514,7 +1598,7 @@ export default function GroupManagement({
                   {Object.entries(taskStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </select>
               </div>
-              {renderTaskForm()}
+              {!showArchivedTasks && renderTaskForm()}
               {renderTaskSections(filteredProjectTasks)}
             </>
           )}
@@ -1737,9 +1821,14 @@ export default function GroupManagement({
           <>
             <div className="project-toolbar">
               <p className="page-description">Công việc chung thuộc nhóm, độc lập với các project.</p>
-              {canManageGroup && <button type="button" className="button button--primary" onClick={() => openTaskEditor('create')}>+ Tạo công việc</button>}
+              <div className="group-action-list">
+                <button type="button" className="button button--secondary" aria-pressed={showArchivedTasks} onClick={() => void toggleArchivedTasks()}>
+                  {showArchivedTasks ? 'Đang xem lưu trữ' : 'Công việc đã lưu trữ'}
+                </button>
+                {!showArchivedTasks && canManageGroup && <button type="button" className="button button--primary" onClick={() => openTaskEditor('create')}>+ Tạo công việc</button>}
+              </div>
             </div>
-            {renderTaskForm()}
+            {!showArchivedTasks && renderTaskForm()}
             {renderTaskSections(groupTasks)}
           </>
         )}
@@ -1748,7 +1837,12 @@ export default function GroupManagement({
           <>
             <div className="project-toolbar">
               <p className="page-description">Mỗi project có danh sách thành viên và quyền truy cập riêng.</p>
-              {canManageGroup && <button type="button" className="button button--primary" onClick={() => openProjectEditor()}>+ Tạo project</button>}
+              <div className="group-action-list">
+                <button type="button" className="button button--secondary" aria-pressed={showArchivedProjects} onClick={() => void toggleArchivedProjects()}>
+                  {showArchivedProjects ? 'Đang xem project lưu trữ' : 'Project đã lưu trữ'}
+                </button>
+                {!showArchivedProjects && canManageGroup && <button type="button" className="button button--primary" onClick={() => openProjectEditor()}>+ Tạo project</button>}
+              </div>
             </div>
             {showProjectForm && (
               <div className="content-card project-editor">
@@ -1775,7 +1869,7 @@ export default function GroupManagement({
               <div className="project-grid">
                 {projects.map((project) => (
                   <article className="project-card" key={project.id}>
-                    <button type="button" className="project-card-open" onClick={() => openProject(project)}>
+                    <button type="button" className="project-card-open" disabled={showArchivedProjects} onClick={() => openProject(project)}>
                       <div className="group-card-header">
                         <span className="group-badge">{project.name.slice(0, 1).toUpperCase()}</span>
                         <span className={`pill ${project.status === 'completed' ? 'pill--role' : ''}`}>{project.status === 'completed' ? 'Hoàn thành' : 'Đang thực hiện'}</span>
@@ -1788,7 +1882,11 @@ export default function GroupManagement({
                       </div>
                       <div className="group-card-meta">Bắt đầu {formatDate(project.start_date)} · Hạn {formatDate(project.due_at)}</div>
                     </button>
-                    {canManageGroup && <button type="button" className="button button--secondary button--small project-archive-button" onClick={() => void archiveProject(project)}>Lưu trữ</button>}
+                    {showArchivedProjects ? (
+                      (canManageGroup || project.role === 'admin') && (
+                        <button type="button" className="button button--secondary button--small project-archive-button" onClick={() => void restoreProject(project)}>Khôi phục</button>
+                      )
+                    ) : (canManageGroup || project.role === 'admin') && <button type="button" className="button button--secondary button--small project-archive-button" onClick={() => void archiveProject(project)}>Lưu trữ</button>}
                   </article>
                 ))}
               </div>

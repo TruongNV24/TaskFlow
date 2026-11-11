@@ -528,6 +528,15 @@
   border-bottom: 0;
 }
 
+.task-row--nested {
+  border-left: 2px solid #dce9df;
+}
+
+.task-child-count {
+  color: #63806d !important;
+  font-size: 10px !important;
+}
+
 .task-status-action {
   min-height: 30px;
   padding: 0 8px;
@@ -551,6 +560,14 @@
 .task-status-action:disabled {
   cursor: wait;
   opacity: 0.6;
+}
+
+.task-status-action--derived {
+  display: grid;
+  place-items: center;
+  border-style: dashed;
+  color: #78827b;
+  cursor: default;
 }
 
 .task-title-button {
@@ -1741,6 +1758,26 @@
 
 .personal-project-card .section-eyebrow {
   margin: 0;
+}
+
+.personal-project-card > button:first-child {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.personal-project-card > button:first-child:disabled {
+  cursor: default;
 }
 
 .task-comments-backdrop {

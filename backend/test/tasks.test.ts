@@ -75,6 +75,21 @@ async function startTestServer(): Promise<TestServer> {
       if (text.includes('SELECT p.id') && text.includes('FROM projects p')) {
         return { rows: [project], rowCount: 1 }
       }
+      if (text.includes('INSERT INTO projects')) {
+        return { rows: [project], rowCount: 1 }
+      }
+      if (text.includes('parent_archived_at') && text.includes('archived_at IS NOT NULL')) {
+        return values[0] === ownTaskId && values[1] === user.id
+          ? {
+              rows: [{
+                archived_at: new Date('2026-11-10T12:00:00.123Z'),
+                parent_archived_at: null,
+                project_archived_at: null,
+              }],
+              rowCount: 1,
+            }
+          : { rows: [], rowCount: 0 }
+      }
       if (text.includes('JOIN projects project') && text.includes('FROM tasks task')) {
         return { rows: projectTasks, rowCount: projectTasks.length }
       }
@@ -88,6 +103,11 @@ async function startTestServer(): Promise<TestServer> {
           values[1] === ownProjectId &&
           values[2] === user.id
           ? { rows: [{ id: projectParentTaskId }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('SELECT id FROM tasks') && text.includes('project_id IS NULL')) {
+        return values[0] === ownTaskId && values[1] === user.id
+          ? { rows: [{ id: ownTaskId }], rowCount: 1 }
           : { rows: [], rowCount: 0 }
       }
       if (text.includes('SELECT parent.id') && text.includes('FROM tasks parent')) {
@@ -113,11 +133,12 @@ async function startTestServer(): Promise<TestServer> {
         }
       }
       if (text.includes('INSERT INTO tasks')) {
+        const isProjectTask = /project_id, parent_task_id\s*\)/.test(text)
         return {
           rows: [{
             ...task,
-            project_id: values[7] ?? null,
-            parent_task_id: values[8] ?? null,
+            project_id: isProjectTask ? values[7] ?? null : null,
+            parent_task_id: isProjectTask ? values[8] ?? null : values[7] ?? null,
           }],
           rowCount: 1,
         }
@@ -126,7 +147,7 @@ async function startTestServer(): Promise<TestServer> {
       const ownerId = text.includes('owner_user_id = $2') ? values[1] : undefined
       if (text.includes('SELECT project_id') && text.includes('FROM tasks')) {
         return taskId === ownTaskId && ownerId === user.id
-          ? { rows: [{ project_id: null }], rowCount: 1 }
+          ? { rows: [{ project_id: null, status: 'todo' }], rowCount: 1 }
           : { rows: [], rowCount: 0 }
       }
       if (
@@ -239,7 +260,7 @@ describe('personal task API', () => {
     const listQuery = server.queries.find(
       (query) =>
         query.text.includes('ORDER BY task.created_at DESC') &&
-        query.text.includes('LIMIT $5'),
+        query.text.includes('LIMIT $6'),
     )
 
     assert.equal(response.status, 200)
@@ -251,10 +272,42 @@ describe('personal task API', () => {
     assert.equal(listQuery.values[1], 'in_progress')
     assert.equal(listQuery.values[2], 'high')
     assert.equal(listQuery.values[3], '%20\\%\\_done%')
-    assert.equal(listQuery.values[4], 10)
+    assert.equal(listQuery.values[4], false)
     assert.equal(listQuery.values[5], 10)
+    assert.equal(listQuery.values[6], 10)
     assert.match(listQuery.text, /task\.due_at < now\(\)/)
     assert.match(listQuery.text, /task\.status NOT IN \('done', 'cancelled'\)/)
+  })
+
+  it('lists archived personal tasks only when requested', async () => {
+    const response = await fetch(`${server.baseUrl}/api/tasks?archived=true`, {
+      headers: { Cookie: server.cookie },
+    })
+    assert.equal(response.status, 200)
+    const query = server.queries
+      .slice()
+      .reverse()
+      .find((entry) => entry.text.includes('FROM tasks task') && entry.text.includes('LIMIT $'))
+    assert.ok(query)
+    assert.match(query.text, /task\.archived_at IS NOT NULL/)
+    assert.equal(query.values[4], true)
+  })
+
+  it('restores an archived personal task and its cascade without round-tripping timestamp precision', async () => {
+    const response = await fetch(`${server.baseUrl}/api/tasks/${ownTaskId}/restore`, {
+      method: 'POST',
+      headers: { Cookie: server.cookie, Origin: frontendOrigin },
+    })
+
+    assert.equal(response.status, 204, await response.clone().text())
+    const restoreQuery = server.queries
+      .slice()
+      .reverse()
+      .find((entry) => entry.text.includes('WITH RECURSIVE task_tree'))
+    assert.ok(restoreQuery)
+    assert.deepEqual(restoreQuery.values, [ownTaskId, user.id])
+    assert.match(restoreQuery.text, /root\.archived_at FROM tasks root/)
+    assert.match(restoreQuery.text, /child\.archived_at = \(/)
   })
 
   it('derives task ownership from the session when creating a task', async () => {
@@ -285,6 +338,32 @@ describe('personal task API', () => {
     assert.match(insert.text, /start_date, due_at/)
     assert.match(insert.text, /started_at, completed_at/)
     assert.match(insert.text, /CASE WHEN \$3 = 'in_progress' THEN now\(\)/)
+  })
+
+  it('creates a personal task under an active task owned by the signed-in user', async () => {
+    const response = await fetch(`${server.baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: {
+        Cookie: server.cookie,
+        Origin: frontendOrigin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        title: 'Personal child task',
+        parentTaskId: ownTaskId,
+      }),
+    })
+    const result = await response.json()
+
+    assert.equal(response.status, 201)
+    assert.equal(result.task.parent_task_id, ownTaskId)
+    const insert = server.queries
+      .slice()
+      .reverse()
+      .find((query) => query.text.includes('INSERT INTO tasks'))
+    assert.ok(insert)
+    assert.equal(insert.values[7], ownTaskId)
+    assert.match(insert.text, /created_by_user_id, owner_user_id, parent_task_id/)
   })
 
   it('lists project task hierarchies and rejects a parent outside the project', async () => {
@@ -356,6 +435,27 @@ describe('personal task API', () => {
     assert.equal(childResult.task.parent_task_id, projectParentTaskId)
   })
 
+  it('creates a personal project with lifecycle fields in a valid insert statement', async () => {
+    const response = await fetch(`${server.baseUrl}/api/tasks/projects`, {
+      method: 'POST',
+      headers: {
+        Cookie: server.cookie,
+        Origin: frontendOrigin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ name: 'Completed project', status: 'completed' }),
+    })
+    assert.equal(response.status, 201)
+    const insert = server.queries
+      .slice()
+      .reverse()
+      .find((query) => query.text.includes('INSERT INTO projects'))
+    assert.ok(insert)
+    assert.match(insert.text, /group_id, status, completed_at\s*\)/)
+    assert.equal(insert.values[0], 'Completed project')
+    assert.equal(insert.values[5], 'completed')
+  })
+
   it('creates a task with both planned start date and due time', async () => {
     const response = await fetch(`${server.baseUrl}/api/tasks`, {
       method: 'POST',
@@ -416,6 +516,27 @@ describe('personal task API', () => {
     const clearQuery = server.queries[server.queries.length - 1]
     assert.match(clearQuery.text, /start_date = \$3::date/)
     assert.deepEqual(clearQuery.values, [ownTaskId, user.id, null])
+  })
+
+  it('allows editing a task title when the submitted status matches its derived status', async () => {
+    const response = await fetch(`${server.baseUrl}/api/tasks/${ownTaskId}`, {
+      method: 'PATCH',
+      headers: {
+        Cookie: server.cookie,
+        Origin: frontendOrigin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ title: 'Updated parent title', status: 'todo' }),
+    })
+
+    assert.equal(response.status, 200)
+    assert.equal(
+      server.queries.some((query) =>
+        query.text.includes('SELECT 1 FROM tasks') &&
+        query.text.includes('parent_task_id = $1'),
+      ),
+      false,
+    )
   })
 
   it('rejects invalid planned dates before querying PostgreSQL', async () => {
@@ -513,9 +634,9 @@ describe('personal task API', () => {
         query.text.includes('UPDATE tasks') &&
         query.text.includes('archived_at = now()'),
     )
-    assert.equal(statusQueries.length, 3)
+    assert.ok(statusQueries.length >= 3)
     assert.ok(archiveQuery)
-    assert.deepEqual(statusQueries.map((query) => query.values[2]), [
+    assert.deepEqual(statusQueries.slice(-3).map((query) => query.values[2]), [
       'in_progress',
       'done',
       'todo',

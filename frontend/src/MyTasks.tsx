@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import Dashboard from './Dashboard.js'
 import GroupManagement from './GroupManagement.js'
 import NotificationCenter from './NotificationCenter.js'
 import PersonalProjects from './PersonalProjects.js'
@@ -42,6 +43,9 @@ interface Task {
   completed_at: string | null
   created_at: string
   updated_at: string
+  project_id?: string | null
+  parent_task_id?: string | null
+  child_count?: number
   labels: TaskLabel[]
 }
 
@@ -368,9 +372,12 @@ function TaskDialog({
         </div>
         <div className="form-grid">
           <div>
-            <label htmlFor="task-status">Trạng thái</label>
+            <label htmlFor="task-status">
+              Trạng thái{task?.child_count ? ' (được tính từ công việc con)' : ''}
+            </label>
             <select
               id="task-status"
+              disabled={Boolean(task?.child_count)}
               value={form.status}
               onChange={(event) =>
                 setForm({ ...form, status: event.target.value as TaskStatus })
@@ -492,6 +499,7 @@ export default function MyTasks({
   const [view, setView] = useState<TaskView>('all')
   const [status, setStatus] = useState('')
   const [priority, setPriority] = useState('')
+  const [showArchived, setShowArchived] = useState(false)
   const [sort, setSort] = useState<TaskSort>('due')
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -505,6 +513,7 @@ export default function MyTasks({
   const [dialogOpen, setDialogOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [archivingTask, setArchivingTask] = useState<Task | null>(null)
+  const [parentTaskToCreate, setParentTaskToCreate] = useState<Task | null>(null)
   const [archiveBusy, setArchiveBusy] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [selectedNav, setSelectedNav] = useState<'dashboard' | 'tasks' | 'groups' | 'projects' | 'notifications' | 'settings'>(
@@ -512,7 +521,9 @@ export default function MyTasks({
       ? 'notifications'
       : window.location.pathname === '/groups' || getGroupRoute(window.location.pathname)
         ? 'groups'
-        : 'tasks',
+        : window.location.pathname === '/tasks'
+          ? 'tasks'
+          : 'dashboard',
   )
   const [unreadNotificationCount, setUnreadNotificationCount] = useState(0)
   const [groupToOpen, setGroupToOpen] = useState<string | null>(
@@ -534,6 +545,7 @@ export default function MyTasks({
     page,
     status,
     priority,
+    showArchived,
     debouncedSearch,
     reloadKey,
   ])
@@ -568,6 +580,10 @@ export default function MyTasks({
         setProjectToOpen(null)
       } else if (window.location.pathname === '/invite/group') {
         setSelectedNav('notifications')
+      } else if (window.location.pathname === '/dashboard') {
+        setSelectedNav('dashboard')
+      } else if (window.location.pathname === '/tasks') {
+        setSelectedNav('tasks')
       } else if (selectedNav === 'groups') {
         setGroupToOpen(null)
         setProjectToOpen(null)
@@ -614,6 +630,7 @@ export default function MyTasks({
     })
     if (status) params.set('status', status)
     if (priority) params.set('priority', priority)
+    if (showArchived) params.set('archived', 'true')
     if (debouncedSearch) params.set('search', debouncedSearch)
     if (view === 'today') {
       const now = new Date()
@@ -655,7 +672,7 @@ export default function MyTasks({
       })
       setLoadedQueryKey(queryKey)
     }
-  }, [view, sort, page, status, priority, debouncedSearch, queryKey])
+  }, [view, sort, page, status, priority, showArchived, debouncedSearch, queryKey])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -679,11 +696,13 @@ export default function MyTasks({
     setView('all')
     setStatus('')
     setPriority('')
+    setShowArchived(false)
     setPage(1)
   }
 
   function openCreateDialog() {
     setEditingTask(null)
+    setParentTaskToCreate(null)
     setDialogOpen(true)
   }
 
@@ -705,6 +724,9 @@ export default function MyTasks({
             priority: form.priority,
             startDate: form.startDate || null,
             dueAt: form.dueAt ? new Date(form.dueAt).toISOString() : null,
+            ...(!editingTask && parentTaskToCreate
+              ? { parentTaskId: parentTaskToCreate.id }
+              : {}),
           }),
         },
       )
@@ -713,6 +735,7 @@ export default function MyTasks({
       }
       setDialogOpen(false)
       setEditingTask(null)
+      setParentTaskToCreate(null)
       setReloadKey((value) => value + 1)
       showToast(editing ? 'Đã cập nhật công việc.' : 'Đã tạo công việc mới.')
     } catch (error) {
@@ -761,6 +784,7 @@ export default function MyTasks({
       if (!response.ok) {
         throw new Error(await readApiError(response, 'Không thể lưu trữ công việc.'))
       }
+
       setArchivingTask(null)
       setReloadKey((value) => value + 1)
       showToast('Đã lưu trữ công việc.')
@@ -771,10 +795,52 @@ export default function MyTasks({
     }
   }
 
+  async function restoreTask(task: Task) {
+    try {
+      const response = await fetch(`/api/tasks/${task.id}/restore`, {
+        method: 'POST',
+        credentials: 'include',
+      })
+      if (!response.ok) {
+        throw new Error(await readApiError(response, 'Không thể khôi phục công việc.'))
+      }
+      setReloadKey((value) => value + 1)
+      showToast('Đã khôi phục công việc.')
+    } catch (error) {
+      showToast(getErrorMessage(error, 'Không thể khôi phục công việc.'))
+    }
+  }
+
   const visibleCount = useMemo(
     () => `${tasks.length} / ${total} công việc`,
     [tasks.length, total],
   )
+  const visibleTaskRows = useMemo(() => {
+    const taskIds = new Set(tasks.map((task) => task.id))
+    const childrenByParent = new Map<string | null, Task[]>()
+    for (const task of tasks) {
+      const parentId =
+        task.parent_task_id && taskIds.has(task.parent_task_id)
+          ? task.parent_task_id
+          : null
+      const children = childrenByParent.get(parentId) ?? []
+      children.push(task)
+      childrenByParent.set(parentId, children)
+    }
+
+    const rows: Array<{ task: Task; depth: number }> = []
+    function appendChildren(parentId: string | null, depth: number) {
+      const children = childrenByParent.get(parentId) ?? []
+      children
+        .sort((first, second) => Number(first.status === 'done') - Number(second.status === 'done'))
+        .forEach((task) => {
+          rows.push({ task, depth })
+          appendChildren(task.id, depth + 1)
+        })
+    }
+    appendChildren(null, 0)
+    return rows
+  }, [tasks])
 
   const navItems = [
     { key: 'dashboard' as const, label: 'Dashboard', icon: 'grid' as const, active: selectedNav === 'dashboard' },
@@ -857,6 +923,17 @@ export default function MyTasks({
                   {option.label}
                 </button>
               ))}
+              <button
+                type="button"
+                aria-pressed={showArchived}
+                className={`view-tab${showArchived ? ' view-tab--active' : ''}`}
+                onClick={() => {
+                  setShowArchived((current) => !current)
+                  setPage(1)
+                }}
+              >
+                {showArchived ? 'Đang xem lưu trữ' : 'Đã lưu trữ'}
+              </button>
             </div>
             <label className="search-field">
               <Icon name="search" size={17} />
@@ -944,15 +1021,31 @@ export default function MyTasks({
           ) : (
             <>
               <div className="task-list" role="list">
-                {tasks.map((task) => {
+                {visibleTaskRows.map(({ task, depth }) => {
                   const temporal = getTemporalLabels(task)
                   return (
-                    <article className={`task-row${task.status === 'done' ? ' task-row--completed' : ''}`} role="listitem" key={task.id}>
-                      <button
-                        type="button"
-                        className="task-status-action"
-                        disabled={updatingTaskIds.includes(task.id)}
-                        onClick={() => {
+                    <article
+                      className={`task-row${task.status === 'done' ? ' task-row--completed' : ''}${depth ? ' task-row--nested' : ''}`}
+                      style={depth ? { marginLeft: `${Math.min(depth * 24, 96)}px` } : undefined}
+                      role="listitem"
+                      key={task.id}
+                    >
+                      {showArchived ? (
+                        <button
+                          type="button"
+                          className="task-status-action"
+                          onClick={() => void restoreTask(task)}
+                        >
+                          Khôi phục
+                        </button>
+                      ) : task.child_count ? (
+                        <span className="task-status-action task-status-action--derived">Tự động</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="task-status-action"
+                          disabled={updatingTaskIds.includes(task.id)}
+                          onClick={() => {
                           const nextStatus =
                             task.status === 'todo'
                               ? 'in_progress'
@@ -966,22 +1059,27 @@ export default function MyTasks({
                                 ? 'Đã hoàn thành công việc.'
                                 : 'Đã mở lại công việc.'
                           void changeTaskStatus(task, nextStatus, message)
-                        }}
-                      >
-                        {updatingTaskIds.includes(task.id)
+                          }}
+                        >
+                          {updatingTaskIds.includes(task.id)
                           ? 'Đang cập nhật…'
                           : task.status === 'todo'
                             ? 'Bắt đầu'
                             : task.status === 'in_progress'
                               ? 'Hoàn thành'
                               : 'Mở lại'}
-                      </button>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="task-title-button"
+                        disabled={showArchived}
                         onClick={() => { setEditingTask(task); setDialogOpen(true) }}
                       >
                         <strong>{task.title}</strong>
+                        {task.child_count ? (
+                          <span className="task-child-count">{task.child_count} công việc con</span>
+                        ) : null}
                         {task.description && <span>{task.description}</span>}
                         {(task.start_date || task.started_at) && (
                           <span className="task-timing">
@@ -1035,8 +1133,22 @@ export default function MyTasks({
                         <details className="task-menu">
                           <summary aria-label={`Thao tác với ${task.title}`}><Icon name="more" /></summary>
                           <div className="task-menu-items">
-                            <button type="button" onClick={() => { setEditingTask(task); setDialogOpen(true) }}>Chỉnh sửa</button>
-                            <button type="button" className="task-menu-danger" onClick={() => setArchivingTask(task)}>Lưu trữ</button>
+                            {!showArchived && (
+                              <>
+                                <button type="button" onClick={() => { setEditingTask(task); setParentTaskToCreate(null); setDialogOpen(true) }}>Chỉnh sửa</button>
+                                {!task.project_id && (
+                                  <button type="button" onClick={() => {
+                                    setEditingTask(null)
+                                    setParentTaskToCreate(task)
+                                    setDialogOpen(true)
+                                  }}>Thêm công việc con</button>
+                                )}
+                                <button type="button" className="task-menu-danger" onClick={() => setArchivingTask(task)}>Lưu trữ</button>
+                              </>
+                            )}
+                            {showArchived && (
+                              <button type="button" onClick={() => void restoreTask(task)}>Khôi phục</button>
+                            )}
                           </div>
                         </details>
                       </div>
@@ -1065,6 +1177,7 @@ export default function MyTasks({
           onClose={() => {
             setDialogOpen(false)
             setEditingTask(null)
+            setParentTaskToCreate(null)
           }}
           onSave={saveTask}
         />
@@ -1104,11 +1217,14 @@ export default function MyTasks({
               key={item.key}
               className={`sidebar-link${item.active ? ' sidebar-link--active' : ''}`}
               type="button"
-              disabled={['dashboard', 'settings'].includes(item.key) && !item.active}
+              disabled={item.key === 'settings' && !item.active}
               aria-current={item.active ? 'page' : undefined}
-              title={['dashboard', 'settings'].includes(item.key) ? 'Tính năng chưa khả dụng' : undefined}
+              title={item.key === 'settings' ? 'Tính năng chưa khả dụng' : undefined}
               onClick={() => {
-                if (item.key === 'tasks' || item.key === 'groups' || item.key === 'notifications') {
+                if (item.key === 'dashboard') {
+                  setSelectedNav('dashboard')
+                  setMobileNavOpen(false)
+                } else if (item.key === 'tasks' || item.key === 'groups' || item.key === 'notifications') {
                   setSelectedNav(item.key)
                   if (item.key === 'groups') {
                     setGroupToOpen(null)
@@ -1153,7 +1269,27 @@ export default function MyTasks({
         </div>
       </aside>
 
-      {selectedNav === 'groups' ? (
+      {selectedNav === 'dashboard' ? (
+        <Dashboard
+          user={user}
+          onOpenTasks={() => setSelectedNav('tasks')}
+          onOpenProjects={() => setSelectedNav('projects')}
+          onOpenGroup={(groupId, projectId) => {
+            setGroupToOpen(groupId)
+            setProjectToOpen(projectId)
+            setGroupNavigationKey((key) => key + 1)
+            setSelectedNav('groups')
+            window.history.pushState(
+              {},
+              '',
+              projectId
+                ? `/groups/${encodeURIComponent(groupId)}/projects/${encodeURIComponent(projectId)}`
+                : `/groups/${encodeURIComponent(groupId)}`,
+            )
+          }}
+          onOpenNavigation={() => setMobileNavOpen(true)}
+        />
+      ) : selectedNav === 'groups' ? (
         <GroupManagement
           key={groupNavigationKey}
           user={user}

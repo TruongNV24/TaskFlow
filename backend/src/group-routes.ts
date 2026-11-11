@@ -1484,6 +1484,20 @@ export function createGroupRouter(
       return
     }
 
+    const archivedValue = getSingleQueryValue(request.query.archived)
+    if (
+      (request.query.archived !== undefined && archivedValue === undefined) ||
+      (archivedValue !== undefined &&
+        archivedValue !== 'true' &&
+        archivedValue !== 'false')
+    ) {
+      response.status(400).json({
+        error: 'invalid_query',
+        message: 'Bộ lọc project đã lưu trữ không hợp lệ.',
+      })
+      return
+    }
+    const archived = archivedValue === 'true'
     const result = await pool.query<{
       id: string
       name: string
@@ -1502,6 +1516,11 @@ export function createGroupRouter(
     }>(
       `SELECT p.id, p.name, p.description, p.created_by_user_id, p.created_at, p.updated_at,
          p.archived_at, p.start_date, p.due_at, p.status, p.completed_at,
+         COALESCE((
+           SELECT pm.role FROM project_memberships pm
+           WHERE pm.project_id = p.id AND pm.user_id = $2 AND pm.left_at IS NULL
+           LIMIT 1
+         ), 'admin') AS role,
          counts.task_total, counts.task_completed,
          CASE WHEN counts.task_total = 0 THEN NULL
            ELSE round(counts.task_completed::numeric * 100 / counts.task_total)::integer
@@ -1519,7 +1538,8 @@ export function createGroupRouter(
            )
        ) counts
        WHERE p.group_id = $1
-         AND p.archived_at IS NULL
+         AND (($3::boolean AND p.archived_at IS NOT NULL)
+           OR (NOT $3::boolean AND p.archived_at IS NULL))
          AND (
            EXISTS (
              SELECT 1 FROM project_memberships pm
@@ -1532,7 +1552,7 @@ export function createGroupRouter(
            )
          )
        ORDER BY p.updated_at DESC`,
-      [groupId, userId],
+      [groupId, userId, archived],
     )
 
     response.json({ projects: result.rows })
@@ -1968,6 +1988,69 @@ export function createGroupRouter(
     response.status(204).end()
   }))
 
+  router.post('/:groupId/projects/:projectId/restore', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    if (!userId) {
+      response.status(401).json({
+        error: 'unauthorized',
+        message: 'Vui lòng đăng nhập để tiếp tục.',
+      })
+      return
+    }
+    const groupId = getPathParam(request.params.groupId)
+    const projectId = getPathParam(request.params.projectId)
+    if (!groupId || !projectId) {
+      response.status(400).json({
+        error: 'invalid_project_id',
+        message: 'Missing project identifier.',
+      })
+      return
+    }
+    const membership = await getGroupMembership(pool, groupId, userId)
+    if (!membership) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không thuộc nhóm này.' })
+      return
+    }
+    const projectResult = await pool.query<{ id: string }>(
+      `SELECT p.id FROM projects p
+       JOIN groups g ON g.id = p.group_id
+       WHERE p.id = $1 AND p.group_id = $2
+         AND p.archived_at IS NOT NULL AND g.archived_at IS NULL`,
+      [projectId, groupId],
+    )
+    if (!projectResult.rows[0]) {
+      response.status(404).json({
+        error: 'project_not_found',
+        message: 'Project đã lưu trữ không tồn tại trong nhóm này.',
+      })
+      return
+    }
+    const projectMembership = await pool.query<{ role: ProjectRole }>(
+      `SELECT role FROM project_memberships
+       WHERE project_id = $1 AND group_id = $2
+         AND user_id = $3 AND left_at IS NULL
+       LIMIT 1`,
+      [projectId, groupId, userId],
+    )
+    if (
+      projectMembership.rows[0]?.role !== 'admin' &&
+      !['owner', 'admin'].includes(membership.role)
+    ) {
+      response.status(403).json({
+        error: 'forbidden',
+        message: 'Bạn không có quyền khôi phục project.',
+      })
+      return
+    }
+    await pool.query(
+      `UPDATE projects
+       SET archived_at = NULL, updated_at = now()
+       WHERE id = $1 AND group_id = $2 AND archived_at IS NOT NULL`,
+      [projectId, groupId],
+    )
+    response.status(204).end()
+  }))
+
   router.get('/:groupId/projects/:projectId/members', asyncRoute(async (request, response) => {
     const userId = request.authenticatedUser?.id
     const groupId = getPathParam(request.params.groupId)
@@ -2101,6 +2184,20 @@ export function createGroupRouter(
     }
 
     const projectId = getSingleQueryValue(request.query.projectId)
+    const archivedValue = getSingleQueryValue(request.query.archived)
+    if (
+      (request.query.archived !== undefined && archivedValue === undefined) ||
+      (archivedValue !== undefined &&
+        archivedValue !== 'true' &&
+        archivedValue !== 'false')
+    ) {
+      response.status(400).json({
+        error: 'invalid_query',
+        message: 'Bộ lọc công việc đã lưu trữ không hợp lệ.',
+      })
+      return
+    }
+    const archived = archivedValue === 'true'
     if (projectId) {
       const projectScope = await pool.query<{ group_id: string }>(
         `SELECT group_id FROM projects
@@ -2166,10 +2263,11 @@ export function createGroupRouter(
        FROM tasks t
        JOIN users creator ON creator.id = t.created_by_user_id
        WHERE t.group_id = $1
-         AND t.archived_at IS NULL
+         AND (($3::boolean AND t.archived_at IS NOT NULL)
+           OR (NOT $3::boolean AND t.archived_at IS NULL))
          AND (($2::uuid IS NULL AND t.project_id IS NULL) OR t.project_id = $2::uuid)
        ORDER BY t.parent_task_id NULLS FIRST, t.created_at`,
-      [groupId, projectId ?? null],
+      [groupId, projectId ?? null, archived],
     )
 
     response.json({ tasks: result.rows })
@@ -2901,14 +2999,39 @@ export function createGroupRouter(
       response.status(403).json({ error: 'forbidden', message: 'Bạn không thuộc nhóm này.' })
       return
     }
-    const taskResult = await pool.query<{ project_id: string | null; archived_at: string }>(
-      `SELECT project_id, archived_at
-       FROM tasks WHERE id = $1 AND group_id = $2 AND archived_at IS NOT NULL`,
+    const taskResult = await pool.query<{
+      project_id: string | null
+      archived_at: string
+      parent_archived_at: string | null
+      project_archived_at: string | null
+      group_archived_at: string | null
+    }>(
+      `SELECT task.project_id, task.archived_at,
+         parent.archived_at AS parent_archived_at,
+         project.archived_at AS project_archived_at,
+         group_record.archived_at AS group_archived_at
+       FROM tasks task
+       LEFT JOIN tasks parent ON parent.id = task.parent_task_id
+       LEFT JOIN projects project ON project.id = task.project_id
+       JOIN groups group_record ON group_record.id = task.group_id
+       WHERE task.id = $1 AND task.group_id = $2
+         AND task.archived_at IS NOT NULL`,
       [taskId, groupId],
     )
     const task = taskResult.rows[0]
     if (!task) {
       response.status(404).json({ error: 'task_not_found', message: 'Công việc đã lưu trữ không tồn tại.' })
+      return
+    }
+    if (
+      task.parent_archived_at !== null ||
+      task.project_archived_at !== null ||
+      task.group_archived_at !== null
+    ) {
+      response.status(409).json({
+        error: 'restore_parent_archived',
+        message: 'Khôi phục nhóm, project hoặc công việc cha trước khi khôi phục công việc này.',
+      })
       return
     }
     let projectRole: ProjectRole | null = null
@@ -2925,21 +3048,31 @@ export function createGroupRouter(
       return
     }
 
-    await pool.query(
+    const restored = await pool.query(
       `WITH RECURSIVE task_tree(id) AS (
          SELECT id FROM tasks
-         WHERE id = $1 AND group_id = $2 AND archived_at = $3
+         WHERE id = $1 AND group_id = $2 AND archived_at IS NOT NULL
          UNION ALL
          SELECT child.id
          FROM tasks child
          JOIN task_tree parent ON child.parent_task_id = parent.id
-         WHERE child.archived_at = $3
+         WHERE child.archived_at = (
+           SELECT root.archived_at FROM tasks root
+           WHERE root.id = $1 AND root.group_id = $2
+         )
        )
        UPDATE tasks task
        SET archived_at = NULL, updated_at = now()
        WHERE task.id IN (SELECT id FROM task_tree)`,
-      [taskId, groupId, task.archived_at],
+      [taskId, groupId],
     )
+    if (!restored.rowCount) {
+      response.status(409).json({
+        error: 'restore_failed',
+        message: 'Công việc đã thay đổi. Hãy tải lại danh sách rồi thử lại.',
+      })
+      return
+    }
     response.status(204).end()
   }))
 

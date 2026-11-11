@@ -70,6 +70,15 @@ Các migration bổ sung sau lần xác minh schema gồm `20261030000100_task_s
 - Backup custom-format local được tạo trước thay đổi và catalog đọc được bằng `pg_restore --list`.
 - Backend test, typecheck, build; frontend lint, build; hai endpoint health đều được kiểm tra thành công. Chi tiết lệnh nằm trong báo cáo triển khai.
 
+## Dashboard tổng quan
+
+- `GET /api/dashboard/overview` yêu cầu session hiện hành; `userId` luôn lấy từ người dùng đã xác thực, không lấy từ query/client.
+- Chỉ thống kê task chưa archive, chưa hủy và là task cấp cuối trong cây để không đếm trùng cha/con. Task cá nhân dùng trạng thái task; task nhóm dùng assignment của người hiện tại (`assigned` → chưa bắt đầu, `in_progress`/`blocked` → đang thực hiện, `completed` → hoàn thành).
+- Task nhóm dùng chung cần assignment đang hoạt động và membership nhóm hiện tại. Task thuộc project nhóm và project nhóm cần project membership hoặc vai trò owner/admin theo quy tắc quyền hiện hữu. Project đã archive không xuất hiện trong dashboard.
+- Tiến độ project đếm các task cấp cuối chưa archive theo cùng logic các API project hiện hành; task `done` là tử số, mọi task cấp cuối đang hoạt động là mẫu số. Project không có task cấp cuối trả `progress = null`; trạng thái project không bị suy ra từ tiến độ.
+- Biểu đồ theo tháng giới hạn sáu tháng và dùng task trong phạm vi truy cập hiện tại. Hoạt động gần đây chỉ dựa trên `activity_logs` nhóm đã tồn tại; không sinh log giả.
+- Dashboard không thêm bảng hay migration. API giới hạn công việc (8), hoạt động (5), phân trang project (6/trang); các tổng hợp được tính trong PostgreSQL.
+
 ## Tài liệu liên quan
 
 - Đặc tả và quyết định schema: [database-design.md](./database-design.md)
