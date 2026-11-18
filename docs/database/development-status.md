@@ -79,6 +79,13 @@ Các migration bổ sung sau lần xác minh schema gồm `20261030000100_task_s
 - Biểu đồ theo tháng giới hạn sáu tháng và dùng task trong phạm vi truy cập hiện tại. Hoạt động gần đây chỉ dựa trên `activity_logs` nhóm đã tồn tại; không sinh log giả.
 - Dashboard không thêm bảng hay migration. API giới hạn công việc (8), hoạt động (5), phân trang project (6/trang); các tổng hợp được tính trong PostgreSQL.
 
+## Chính sách ứng dụng đã cập nhật (2026-11-18)
+
+- Sidebar không còn mục Dự án độc lập; danh sách project nhóm và chi tiết project được truy cập trong trang Nhóm. URL `/projects` cũ vẫn phục vụ màn hình project cá nhân để giữ tương thích; dashboard điều hướng các lối vào danh sách project về trang Nhóm.
+- API task cá nhân, task thuộc project cá nhân, task chung của nhóm, task project nhóm và task con từ chối ngày bắt đầu UTC hoặc deadline có múi giờ khi ở quá khứ. Khi sửa task cũ, trường quá khứ không đổi vẫn được chấp nhận; date-only và `timestamptz` vẫn là hai loại dữ liệu riêng.
+- `project_memberships` hiện được dùng để kiểm soát truy cập riêng theo project. Thêm thành viên chỉ nhận người đang thuộc nhóm chứa project; thêm trùng trả `409`; Group Owner/Admin và Project Admin quản lý được membership. Khi gỡ, API ghi nhận thời điểm rời, thu hồi truy cập và dùng trigger migration hiện có để kết thúc phân công liên quan.
+- Các thay đổi trên được xác minh bằng typecheck, test API với mock PostgreSQL và build frontend; chưa chạy migration hoặc xác minh trực tiếp trên PostgreSQL/browser trong lượt này.
+
 ## Tài liệu liên quan
 
 - Đặc tả và quyết định schema: [database-design.md](./database-design.md)

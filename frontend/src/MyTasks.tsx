@@ -130,6 +130,17 @@ function localDateTimeValue(value: string | null) {
   return local.toISOString().slice(0, 16)
 }
 
+function localDateTimeMinimum() {
+  const date = new Date()
+  date.setSeconds(0, 0)
+  date.setMinutes(date.getMinutes() + 1)
+  return localDateTimeValue(date.toISOString())
+}
+
+function utcDateKey() {
+  return new Date().toISOString().slice(0, 10)
+}
+
 function formatDueDate(value: string) {
   return new Intl.DateTimeFormat('vi-VN', {
     day: 'numeric',
@@ -149,13 +160,6 @@ function formatStartDate(value: string) {
   }).format(new Date(year, month - 1, day))
 }
 
-function getLocalDateKey(date: Date) {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
 function isValidDateOnly(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
   const [year, month, day] = value.split('-').map(Number)
@@ -169,7 +173,7 @@ function isValidDateOnly(value: string) {
 }
 
 function getTemporalLabels(task: Task, now = new Date()) {
-  const today = getLocalDateKey(now)
+  const today = now.toISOString().slice(0, 10)
   const upcoming = Boolean(task.start_date && task.start_date.slice(0, 10) > today)
   const overdue =
     task.due_at !== null &&
@@ -253,6 +257,10 @@ function TaskDialog({
       : initialForm,
   )
   const [formError, setFormError] = useState('')
+  const minimumStartDate = utcDateKey()
+  const minimumDueAt = localDateTimeMinimum()
+  const originalStartDate = task?.start_date?.slice(0, 10) ?? ''
+  const originalDueAt = localDateTimeValue(task?.due_at ?? null)
 
   useEffect(() => {
     const dialog = dialogRef.current
@@ -289,10 +297,26 @@ function TaskDialog({
       return
     }
     if (
+      form.startDate &&
+      form.startDate !== originalStartDate &&
+      form.startDate < minimumStartDate
+    ) {
+      setFormError('Ngày bắt đầu dự kiến không được nằm trong quá khứ.')
+      return
+    }
+    if (
       form.dueAt &&
       !Number.isFinite(new Date(form.dueAt).getTime())
     ) {
       setFormError('Hạn hoàn thành không hợp lệ.')
+      return
+    }
+    if (
+      form.dueAt &&
+      form.dueAt !== originalDueAt &&
+      new Date(form.dueAt).getTime() < Date.now()
+    ) {
+      setFormError('Hạn hoàn thành không được nằm trong quá khứ.')
       return
     }
     setFormError('')
@@ -356,6 +380,7 @@ function TaskDialog({
             <input
               id="task-start-date"
               type="date"
+              min={originalStartDate && originalStartDate < minimumStartDate ? originalStartDate : minimumStartDate}
               value={form.startDate}
               onChange={(event) => setForm({ ...form, startDate: event.target.value })}
             />
@@ -365,6 +390,7 @@ function TaskDialog({
             <input
               id="task-due"
               type="datetime-local"
+              min={originalDueAt && originalDueAt < minimumDueAt ? originalDueAt : minimumDueAt}
               value={form.dueAt}
               onChange={(event) => setForm({ ...form, dueAt: event.target.value })}
             />
@@ -523,6 +549,8 @@ export default function MyTasks({
         ? 'groups'
         : window.location.pathname === '/tasks'
           ? 'tasks'
+          : window.location.pathname === '/projects' || window.location.pathname.startsWith('/projects/')
+            ? 'projects'
           : 'dashboard',
   )
   const [unreadNotificationCount, setUnreadNotificationCount] = useState(0)
@@ -584,6 +612,11 @@ export default function MyTasks({
         setSelectedNav('dashboard')
       } else if (window.location.pathname === '/tasks') {
         setSelectedNav('tasks')
+      } else if (
+        window.location.pathname === '/projects' ||
+        window.location.pathname.startsWith('/projects/')
+      ) {
+        setSelectedNav('projects')
       } else if (selectedNav === 'groups') {
         setGroupToOpen(null)
         setProjectToOpen(null)
@@ -846,7 +879,6 @@ export default function MyTasks({
     { key: 'dashboard' as const, label: 'Dashboard', icon: 'grid' as const, active: selectedNav === 'dashboard' },
     { key: 'tasks' as const, label: 'Công việc của tôi', icon: 'check' as const, active: selectedNav === 'tasks' },
     { key: 'groups' as const, label: 'Nhóm', icon: 'users' as const, active: selectedNav === 'groups' },
-    { key: 'projects' as const, label: 'Dự án', icon: 'folder' as const, active: selectedNav === 'projects' },
     { key: 'notifications' as const, label: 'Thông báo', icon: 'bell' as const, active: selectedNav === 'notifications' },
     { key: 'settings' as const, label: 'Cài đặt', icon: 'settings' as const, active: selectedNav === 'settings' },
   ]
@@ -1233,9 +1265,6 @@ export default function MyTasks({
                     window.history.pushState({}, '', '/groups')
                   }
                   setMobileNavOpen(false)
-                } else if (item.key === 'projects') {
-                  setSelectedNav('projects')
-                  setMobileNavOpen(false)
                 }
               }}
             >
@@ -1244,7 +1273,7 @@ export default function MyTasks({
               {item.key === 'notifications' && unreadNotificationCount > 0 && (
                 <span className="invitation-count" aria-label={`${unreadNotificationCount} thông báo chưa đọc`}>{unreadNotificationCount}</span>
               )}
-              {!item.active && !['tasks', 'groups', 'projects', 'notifications'].includes(item.key) && <span className="coming-soon">Sắp có</span>}
+              {!item.active && !['tasks', 'groups', 'notifications'].includes(item.key) && <span className="coming-soon">Sắp có</span>}
             </button>
           ))}
         </nav>
@@ -1273,7 +1302,13 @@ export default function MyTasks({
         <Dashboard
           user={user}
           onOpenTasks={() => setSelectedNav('tasks')}
-          onOpenProjects={() => setSelectedNav('projects')}
+          onOpenProjects={() => {
+            setGroupToOpen(null)
+            setProjectToOpen(null)
+            setGroupNavigationKey((key) => key + 1)
+            setSelectedNav('groups')
+            window.history.pushState({}, '', '/groups')
+          }}
           onOpenGroup={(groupId, projectId) => {
             setGroupToOpen(groupId)
             setProjectToOpen(projectId)

@@ -3,6 +3,11 @@ import type { Request, Response } from 'express'
 import type { Pool } from 'pg'
 import type { AuthService } from './auth.js'
 import { createRequireAuth } from './auth-routes.js'
+import {
+  isValidDateOnly,
+  isValidTimestamp,
+  taskTimeValidationError,
+} from './task-time.js'
 
 const taskStatuses = ['todo', 'in_progress', 'done', 'cancelled'] as const
 const taskPriorities = ['low', 'medium', 'high', 'urgent'] as const
@@ -42,42 +47,6 @@ interface TaskInput {
   dueAt?: string | null
   projectId?: string
   parentTaskId?: string | null
-}
-
-function isValidDateOnly(value: unknown): value is string {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    return false
-  }
-  const [year, month, day] = value.split('-').map(Number)
-  const date = new Date(0)
-  date.setUTCFullYear(year, month - 1, day)
-  return (
-    date.getUTCFullYear() === year &&
-    date.getUTCMonth() === month - 1 &&
-    date.getUTCDate() === day
-  )
-}
-
-function isValidTimestamp(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length > 40) {
-    return false
-  }
-  const match =
-    /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|[+-](\d{2}):(\d{2}))?$/.exec(
-      value,
-    )
-  if (!match || !isValidDateOnly(match[1]) || !Number.isFinite(Date.parse(value))) {
-    return false
-  }
-  const [, , hours, minutes, seconds = '0', offsetHours = '0', offsetMinutes = '0'] =
-    match
-  return (
-    Number(hours) < 24 &&
-    Number(minutes) < 60 &&
-    Number(seconds) < 60 &&
-    Number(offsetHours) < 24 &&
-    Number(offsetMinutes) < 60
-  )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -687,6 +656,11 @@ export function createTaskRouter(
         })
         return
       }
+      const timeError = taskTimeValidationError(parsed.input)
+      if (timeError) {
+        response.status(400).json({ error: 'invalid_task_time', message: timeError })
+        return
+      }
       if (
         parsed.input.projectId !== undefined &&
         parsed.input.projectId !== projectId
@@ -991,6 +965,11 @@ export function createTaskRouter(
         return
       }
       const input = parsed.input
+      const timeError = taskTimeValidationError(input)
+      if (timeError) {
+        response.status(400).json({ error: 'invalid_task_time', message: timeError })
+        return
+      }
       if (input.projectId !== undefined) {
         response.status(400).json({
           error: 'invalid_task_project',
@@ -1093,8 +1072,10 @@ export function createTaskRouter(
       const currentTask = await pool.query<{
         project_id: string | null
         status: TaskStatus
+        start_date: Date | string | null
+        due_at: Date | string | null
       }>(
-        `SELECT project_id, status
+        `SELECT project_id, status, start_date, due_at
          FROM tasks
          WHERE id = $1 AND owner_user_id = $2 AND group_id IS NULL
            AND archived_at IS NULL`,
@@ -1105,6 +1086,14 @@ export function createTaskRouter(
           error: 'task_not_found',
           message: 'Không tìm thấy công việc.',
         })
+        return
+      }
+      const timeError = taskTimeValidationError(
+        parsed.input,
+        currentTask.rows[0],
+      )
+      if (timeError) {
+        response.status(400).json({ error: 'invalid_task_time', message: timeError })
         return
       }
       const projectId = currentTask.rows[0].project_id

@@ -19,6 +19,14 @@ const ownProjectId = 'e17f8fa0-7f6b-4df2-85a4-bab57e976531'
 const projectParentTaskId = 'f17f8fa0-7f6b-4df2-85a4-bab57e976531'
 const projectChildTaskId = 'a27f8fa0-7f6b-4df2-85a4-bab57e976531'
 const frontendOrigin = 'http://localhost:5173'
+const pastStartDate = new Date(Date.now() - 24 * 60 * 60 * 1000)
+  .toISOString()
+  .slice(0, 10)
+const pastDueAt = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+const futureStartDate = new Date(Date.now() + 24 * 60 * 60 * 1000)
+  .toISOString()
+  .slice(0, 10)
+const futureDueAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString()
 
 interface QueryLog {
   text: string
@@ -147,7 +155,15 @@ async function startTestServer(): Promise<TestServer> {
       const ownerId = text.includes('owner_user_id = $2') ? values[1] : undefined
       if (text.includes('SELECT project_id') && text.includes('FROM tasks')) {
         return taskId === ownTaskId && ownerId === user.id
-          ? { rows: [{ project_id: null, status: 'todo' }], rowCount: 1 }
+          ? {
+              rows: [{
+                project_id: null,
+                status: 'todo',
+                start_date: pastStartDate,
+                due_at: pastDueAt,
+              }],
+              rowCount: 1,
+            }
           : { rows: [], rowCount: 0 }
       }
       if (
@@ -466,8 +482,8 @@ describe('personal task API', () => {
       },
       body: JSON.stringify({
         title: 'Prepare launch',
-        startDate: '2026-11-02',
-        dueAt: '2026-11-06T09:30:00.000Z',
+        startDate: futureStartDate,
+        dueAt: futureDueAt,
       }),
     })
     assert.equal(response.status, 201)
@@ -477,8 +493,8 @@ describe('personal task API', () => {
       .reverse()
       .find((query) => query.text.includes('INSERT INTO tasks'))
     assert.ok(insert)
-    assert.equal(insert.values[4], '2026-11-02')
-    assert.equal(insert.values[5], '2026-11-06T09:30:00.000Z')
+    assert.equal(insert.values[4], futureStartDate)
+    assert.equal(insert.values[5], futureDueAt)
     assert.equal(insert.values[6], user.id)
   })
 
@@ -490,7 +506,7 @@ describe('personal task API', () => {
         Origin: frontendOrigin,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ startDate: '2026-11-02' }),
+      body: JSON.stringify({ startDate: futureStartDate }),
     })
     assert.equal(update.status, 200)
 
@@ -499,7 +515,7 @@ describe('personal task API', () => {
       .reverse()
       .find((entry) => entry.text.includes('start_date = $3::date'))
     assert.ok(query)
-    assert.deepEqual(query.values, [ownTaskId, user.id, '2026-11-02'])
+    assert.deepEqual(query.values, [ownTaskId, user.id, futureStartDate])
     assert.match(query.text, /owner_user_id = \$2/)
 
     const clear = await fetch(`${server.baseUrl}/api/tasks/${ownTaskId}`, {
@@ -516,6 +532,67 @@ describe('personal task API', () => {
     const clearQuery = server.queries[server.queries.length - 1]
     assert.match(clearQuery.text, /start_date = \$3::date/)
     assert.deepEqual(clearQuery.values, [ownTaskId, user.id, null])
+  })
+
+  it('allows unrelated edits to preserve an existing past schedule', async () => {
+    const response = await fetch(`${server.baseUrl}/api/tasks/${ownTaskId}`, {
+      method: 'PATCH',
+      headers: {
+        Cookie: server.cookie,
+        Origin: frontendOrigin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        title: 'Updated legacy task',
+        startDate: pastStartDate,
+        dueAt: pastDueAt,
+      }),
+    })
+
+    assert.equal(response.status, 200)
+  })
+
+  it('rejects past start dates and due times for personal and project task creation', async () => {
+    const queryCount = server.queries.length
+    const personalStart = await fetch(`${server.baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: {
+        Cookie: server.cookie,
+        Origin: frontendOrigin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ title: 'Past start', startDate: pastStartDate }),
+    })
+    const personalDue = await fetch(`${server.baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: {
+        Cookie: server.cookie,
+        Origin: frontendOrigin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ title: 'Past due', dueAt: pastDueAt }),
+    })
+    const projectChild = await fetch(
+      `${server.baseUrl}/api/tasks/projects/${ownProjectId}/tasks`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: server.cookie,
+          Origin: frontendOrigin,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Past project child',
+          startDate: pastStartDate,
+          parentTaskId: projectParentTaskId,
+        }),
+      },
+    )
+
+    assert.equal(personalStart.status, 400)
+    assert.equal(personalDue.status, 400)
+    assert.equal(projectChild.status, 400)
+    assert.equal(server.queries.length, queryCount)
   })
 
   it('allows editing a task title when the submitted status matches its derived status', async () => {
@@ -562,9 +639,22 @@ describe('personal task API', () => {
         dueAt: '2026-02-30T09:30:00.000Z',
       }),
     })
+    const ambiguousDue = await fetch(`${server.baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: {
+        Cookie: server.cookie,
+        Origin: frontendOrigin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        title: 'Deadline without timezone',
+        dueAt: '2026-11-18T09:30',
+      }),
+    })
 
     assert.equal(invalidStart.status, 400)
     assert.equal(invalidDue.status, 400)
+    assert.equal(ambiguousDue.status, 400)
     assert.equal(server.queries.length, queryCount)
   })
 

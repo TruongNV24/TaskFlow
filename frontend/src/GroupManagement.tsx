@@ -154,11 +154,13 @@ function formatDateTime(value: string | null) {
 
 function formatDate(value: string | null) {
   if (!value) return '—'
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value)
+  const [year, month, day] = value.slice(0, 10).split('-').map(Number)
   return new Intl.DateTimeFormat('vi-VN', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
-  }).format(new Date(value))
+  }).format(dateOnly ? new Date(year, month - 1, day) : new Date(value))
 }
 
 function dateInputValue(value: string | null) {
@@ -171,6 +173,17 @@ function dateTimeInputValue(value: string | null) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
     .toISOString()
     .slice(0, 16)
+}
+
+function localDateTimeMinimum() {
+  const date = new Date()
+  date.setSeconds(0, 0)
+  date.setMinutes(date.getMinutes() + 1)
+  return dateTimeInputValue(date.toISOString())
+}
+
+function utcDateKey() {
+  return new Date().toISOString().slice(0, 10)
 }
 
 const taskStatusLabels: Record<GroupTask['status'], string> = {
@@ -244,6 +257,7 @@ export default function GroupManagement({
   const [groupTasks, setGroupTasks] = useState<GroupTask[]>([])
   const [selectedProject, setSelectedProject] = useState<GroupProject | null>(null)
   const [projectMembers, setProjectMembers] = useState<ProjectMember[]>([])
+  const [newProjectMemberRole, setNewProjectMemberRole] = useState<'admin' | 'member'>('member')
   const [projectTasks, setProjectTasks] = useState<GroupTask[]>([])
   const [activities, setActivities] = useState<GroupActivity[]>([])
   const [projectTab, setProjectTab] = useState<'overview' | 'tasks' | 'members' | 'activity'>('overview')
@@ -680,14 +694,14 @@ export default function GroupManagement({
     }
   }
 
-  async function addProjectMember(memberUserId: string) {
+  async function addProjectMember(memberUserId: string, role: 'admin' | 'member') {
     if (!selectedGroupId || !selectedProject || !memberUserId) return
     try {
       const response = await fetch(`/api/groups/${selectedGroupId}/projects/${selectedProject.id}/members`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: memberUserId, role: 'member' }),
+        body: JSON.stringify({ userId: memberUserId, role }),
       })
       if (!response.ok) throw new Error(await readApiError(response, 'Không thể thêm thành viên vào project.'))
       await loadProject(selectedProject.id)
@@ -741,11 +755,31 @@ export default function GroupManagement({
     if (!selectedGroupId || !taskForm.title.trim()) return
     const mode = taskEditorMode
     if (!mode) return
-    setSavingTask(true)
-    setDetailError('')
     const existingTask = editingTaskId
       ? [...groupTasks, ...projectTasks].find((task) => task.id === editingTaskId)
       : undefined
+    if (mode !== 'assign') {
+      const previousStartDate = existingTask?.start_date?.slice(0, 10) ?? ''
+      if (
+        taskForm.startDate &&
+        taskForm.startDate !== previousStartDate &&
+        taskForm.startDate < utcDateKey()
+      ) {
+        setDetailError('Ngày bắt đầu dự kiến không được nằm trong quá khứ.')
+        return
+      }
+      const previousDueAt = dateTimeInputValue(existingTask?.due_at ?? null)
+      if (
+        taskForm.dueAt &&
+        taskForm.dueAt !== previousDueAt &&
+        new Date(taskForm.dueAt).getTime() < Date.now()
+      ) {
+        setDetailError('Hạn hoàn thành không được nằm trong quá khứ.')
+        return
+      }
+    }
+    setSavingTask(true)
+    setDetailError('')
     const previousAssigneeIds = existingTask
       ? existingTask.assignees.map((assignee) => assignee.id).sort()
       : []
@@ -1106,6 +1140,13 @@ export default function GroupManagement({
     const parentTask = parentTaskId
       ? projectTasks.find((task) => task.id === parentTaskId)
       : null
+    const editingTask = taskEditorMode === 'edit' && editingTaskId
+      ? [...groupTasks, ...projectTasks].find((task) => task.id === editingTaskId)
+      : undefined
+    const minimumStartDate = utcDateKey()
+    const minimumDueAt = localDateTimeMinimum()
+    const originalStartDate = editingTask?.start_date?.slice(0, 10) ?? ''
+    const originalDueAt = dateTimeInputValue(editingTask?.due_at ?? null)
     return (
       <div className="task-editor content-card">
         <h3>
@@ -1147,6 +1188,7 @@ export default function GroupManagement({
               <input
                 id="task-start-date"
                 type="date"
+                min={originalStartDate && originalStartDate < minimumStartDate ? originalStartDate : minimumStartDate}
                 value={taskForm.startDate}
                 onChange={(event) => setTaskForm((current) => ({ ...current, startDate: event.target.value }))}
               />
@@ -1154,6 +1196,7 @@ export default function GroupManagement({
               <input
                 id="task-due-date"
                 type="datetime-local"
+                min={originalDueAt && originalDueAt < minimumDueAt ? originalDueAt : minimumDueAt}
                 value={taskForm.dueAt}
                 onChange={(event) => setTaskForm((current) => ({ ...current, dueAt: event.target.value }))}
               />
@@ -1605,9 +1648,17 @@ export default function GroupManagement({
 
           {projectTab === 'members' && (
             <div className="content-card">
-              {canManageGroup && remainingGroupMembers.length > 0 && (
+              {projectCanManage && remainingGroupMembers.length > 0 && (
                 <div className="project-member-add">
-                  <select aria-label="Thêm thành viên vào project" defaultValue="" onChange={(event) => { if (event.target.value) void addProjectMember(event.target.value); event.target.value = '' }}>
+                  <select
+                    aria-label="Vai trò thành viên mới"
+                    value={newProjectMemberRole}
+                    onChange={(event) => setNewProjectMemberRole(event.target.value as 'admin' | 'member')}
+                  >
+                    <option value="member">Project Member</option>
+                    <option value="admin">Project Admin</option>
+                  </select>
+                  <select aria-label="Thêm thành viên vào project" defaultValue="" onChange={(event) => { if (event.target.value) void addProjectMember(event.target.value, newProjectMemberRole); event.target.value = '' }}>
                     <option value="">Chọn thành viên nhóm để thêm</option>
                     {remainingGroupMembers.map((member) => <option key={member.id} value={member.id}>{member.display_name || member.email} · {member.email}</option>)}
                   </select>
@@ -1618,7 +1669,7 @@ export default function GroupManagement({
                   {projectMembers.map((member) => (
                     <li key={member.id} className="group-list-item">
                       <div><strong>{member.display_name || member.email}</strong><small>{member.email} · {member.role === 'admin' ? 'Project Admin' : 'Member'}</small></div>
-                      {canManageGroup && <button type="button" className="button button--secondary button--small" onClick={() => void removeProjectMember(member)}>Gỡ</button>}
+                      {projectCanManage && <button type="button" className="button button--secondary button--small" onClick={() => void removeProjectMember(member)}>Gỡ</button>}
                     </li>
                   ))}
                 </ul>

@@ -206,6 +206,8 @@ Unique partial `(group_id, lower(email))` cho lời mời chưa accepted/revoked
 
 FK `(project_id,group_id)` tới project và `(group_id,user_id)` tới membership nhóm. Trigger giới hạn membership mới cho thành viên active. Khi user rời nhóm, `left_at` được ghi nhưng row được giữ. Quyền của group owner/admin ngoài các row project membership phải được xác định trong authorization service; DB chưa tự cấp quyền API.
 
+API chỉ cho phép thành viên nhóm hiện hành được thêm vào project; thành viên project không bị suy ra tự động từ membership nhóm. Group Owner/Admin và Project Admin có thể quản lý thành viên, còn Project Member không có quyền quản lý. Thêm trùng trả conflict; gỡ thành viên ghi `left_at` để thu hồi quyền và trigger hiện có kết thúc assignment đang hoạt động mà không xóa lịch sử.
+
 #### `tasks` — **Đã mở rộng**
 
 **Mục đích:** công việc cá nhân hoặc nhóm, có thể đứng độc lập ngoài dự án.
@@ -230,6 +232,8 @@ FK `(project_id,group_id)` tới project và `(group_id,user_id)` tới membersh
 **Đã triển khai:** thêm `owner_user_id uuid NULL`, FK owner, `archived_at timestamptz NULL`, UNIQUE `(id,group_id)` và `(id,owner_user_id)`, cùng composite FK `(project_id,owner_user_id)` tới project cá nhân. CHECK mới buộc task cá nhân có owner bằng creator, không có group/legacy assignee; task nhóm có group và không có personal owner. Project có thể NULL. Index theo owner/status/updated, group/status/updated và project/status/created đã được thêm; các index ban đầu vẫn được giữ.
 
 Task creator/project/group được bảo vệ bằng FK; creator membership FK hiện kiểm tra tồn tại member row nhưng không kiểm tra `left_at`, vì vậy application service vẫn phải xác minh creator đang active khi tạo/cập nhật task.
+
+API kiểm tra `start_date` là ngày UTC hiện tại hoặc tương lai và `due_at` là thời điểm có múi giờ, không ở quá khứ. Đây là hai trường độc lập, không ràng buộc bằng nhau hoặc tự suy ra nhau. Khi cập nhật, một giá trị quá khứ đã tồn tại được giữ nguyên nếu không thay đổi; điều này cho phép chỉnh sửa trường khác trên task cũ. Date-only được giữ nguyên dạng lịch, còn deadline được chuẩn hóa/lưu dưới dạng `timestamptz`.
 
 #### `task_assignees` — **Đã triển khai**
 

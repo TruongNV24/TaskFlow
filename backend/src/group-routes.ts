@@ -4,6 +4,7 @@ import type { Request, Response } from 'express'
 import type { Pool } from 'pg'
 import type { AuthService } from './auth.js'
 import { createRequireAuth } from './auth-routes.js'
+import { isValidTimestamp, taskTimeValidationError } from './task-time.js'
 
 const groupRoles = ['owner', 'admin', 'member'] as const
 const projectRoles = ['admin', 'member'] as const
@@ -216,7 +217,7 @@ function isValidTaskInput(body: unknown, requireTitle = true): body is {
   if (
     'dueAt' in body &&
     body.dueAt !== null &&
-    !isValidIsoDateTime(body.dueAt)
+    !isValidTimestamp(body.dueAt)
   ) {
     return false
   }
@@ -2055,8 +2056,25 @@ export function createGroupRouter(
     const userId = request.authenticatedUser?.id
     const groupId = getPathParam(request.params.groupId)
     const projectId = getPathParam(request.params.projectId)
-    if (!userId || !groupId || !projectId) {
+    if (
+      !userId ||
+      !groupId ||
+      !projectId ||
+      !uuidPattern.test(groupId) ||
+      !uuidPattern.test(projectId)
+    ) {
       response.status(400).json({ error: 'invalid_project', message: 'Project không hợp lệ.' })
+      return
+    }
+
+    const projectScope = await pool.query<{ id: string }>(
+      `SELECT id FROM projects
+       WHERE id = $1 AND group_id = $2 AND archived_at IS NULL
+       LIMIT 1`,
+      [projectId, groupId],
+    )
+    if (!projectScope.rows[0]) {
+      response.status(404).json({ error: 'project_not_found', message: 'Project không tồn tại trong nhóm này.' })
       return
     }
 
@@ -2094,35 +2112,66 @@ export function createGroupRouter(
     const memberUserId = isRecord(request.body) && typeof request.body.userId === 'string'
       ? request.body.userId
       : ''
-    if (!userId || !groupId || !projectId || !memberUserId) {
+    if (
+      !userId ||
+      !groupId ||
+      !projectId ||
+      !memberUserId ||
+      !uuidPattern.test(groupId) ||
+      !uuidPattern.test(projectId) ||
+      !uuidPattern.test(memberUserId)
+    ) {
       response.status(400).json({ error: 'invalid_project_member', message: 'Thành viên project không hợp lệ.' })
       return
     }
 
     const groupMembership = await getGroupMembership(pool, groupId, userId)
-    if (!groupMembership || !['owner', 'admin'].includes(groupMembership.role)) {
-      response.status(403).json({ error: 'forbidden', message: 'Chỉ Owner/Admin mới quản lý thành viên project.' })
+    const projectAccess = await getProjectAccess(pool, projectId, userId)
+    if (
+      !groupMembership ||
+      (!['owner', 'admin'].includes(groupMembership.role) &&
+        !(projectAccess?.group_id === groupId && projectAccess.role === 'admin'))
+    ) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền quản lý thành viên project.' })
       return
     }
+
+    const projectScope = await pool.query<{ id: string }>(
+      `SELECT id FROM projects
+       WHERE id = $1 AND group_id = $2 AND archived_at IS NULL
+       LIMIT 1`,
+      [projectId, groupId],
+    )
+    if (!projectScope.rows[0]) {
+      response.status(404).json({ error: 'project_not_found', message: 'Project không tồn tại trong nhóm này.' })
+      return
+    }
+
     const targetMembership = await getGroupMembership(pool, groupId, memberUserId)
     if (!targetMembership) {
       response.status(400).json({ error: 'invalid_project_member', message: 'Thành viên phải đang thuộc nhóm.' })
       return
     }
 
-    const role = isRecord(request.body) && request.body.role === 'admin' ? 'admin' : 'member'
-    const result = await pool.query(
+    const requestedRole = isRecord(request.body) ? request.body.role : undefined
+    if (requestedRole !== undefined && requestedRole !== 'admin' && requestedRole !== 'member') {
+      response.status(400).json({ error: 'invalid_project_member', message: 'Vai trò project không hợp lệ.' })
+      return
+    }
+    const role: ProjectRole = requestedRole === 'admin' ? 'admin' : 'member'
+    const result = await pool.query<{ project_id: string; user_id: string; role: ProjectRole; joined_at: string }>(
       `INSERT INTO project_memberships (group_id, project_id, user_id, role, joined_at, left_at)
        SELECT $1, p.id, $3, $4, now(), NULL
        FROM projects p
        WHERE p.id = $2 AND p.group_id = $1 AND p.archived_at IS NULL
        ON CONFLICT (group_id, project_id, user_id)
        DO UPDATE SET role = EXCLUDED.role, joined_at = now(), left_at = NULL
+       WHERE project_memberships.left_at IS NOT NULL
        RETURNING project_id, user_id, role, joined_at`,
       [groupId, projectId, memberUserId, role],
     )
     if (!result.rows[0]) {
-      response.status(404).json({ error: 'project_not_found', message: 'Project không tồn tại.' })
+      response.status(409).json({ error: 'already_project_member', message: 'Người dùng đã là thành viên project.' })
       return
     }
     response.status(201).json({ member: result.rows[0] })
@@ -2133,13 +2182,26 @@ export function createGroupRouter(
     const groupId = getPathParam(request.params.groupId)
     const projectId = getPathParam(request.params.projectId)
     const memberUserId = getPathParam(request.params.userId)
-    if (!userId || !groupId || !projectId || !memberUserId) {
+    if (
+      !userId ||
+      !groupId ||
+      !projectId ||
+      !memberUserId ||
+      !uuidPattern.test(groupId) ||
+      !uuidPattern.test(projectId) ||
+      !uuidPattern.test(memberUserId)
+    ) {
       response.status(400).json({ error: 'invalid_project_member', message: 'Thành viên project không hợp lệ.' })
       return
     }
     const groupMembership = await getGroupMembership(pool, groupId, userId)
-    if (!groupMembership || !['owner', 'admin'].includes(groupMembership.role)) {
-      response.status(403).json({ error: 'forbidden', message: 'Chỉ Owner/Admin mới quản lý thành viên project.' })
+    const projectAccess = await getProjectAccess(pool, projectId, userId)
+    if (
+      !groupMembership ||
+      (!['owner', 'admin'].includes(groupMembership.role) &&
+        !(projectAccess?.group_id === groupId && projectAccess.role === 'admin'))
+    ) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền quản lý thành viên project.' })
       return
     }
     const result = await pool.query(
@@ -2305,6 +2367,11 @@ export function createGroupRouter(
         error: 'invalid_task',
         message: 'Dữ liệu công việc nhóm không hợp lệ.',
       })
+      return
+    }
+    const timeError = taskTimeValidationError(request.body)
+    if (timeError) {
+      response.status(400).json({ error: 'invalid_task_time', message: timeError })
       return
     }
 
@@ -2508,11 +2575,12 @@ export function createGroupRouter(
       title: string
       status: string
       priority: string
+      start_date: Date | string | null
       due_at: string | null
       group_id: string
       project_id: string | null
     }>(
-      `SELECT id, title, status, priority, due_at, group_id, project_id, parent_task_id
+      `SELECT id, title, status, priority, start_date, due_at, group_id, project_id, parent_task_id
        FROM tasks
        WHERE id = $1
          AND group_id = $2
@@ -2560,6 +2628,11 @@ export function createGroupRouter(
     }
 
     const payload = request.body
+    const timeError = taskTimeValidationError(payload, task)
+    if (timeError) {
+      response.status(400).json({ error: 'invalid_task_time', message: timeError })
+      return
+    }
     if (payload.status !== undefined) {
       response.status(400).json({
         error: 'derived_task_status',

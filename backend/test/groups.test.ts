@@ -23,6 +23,10 @@ const groupId = 'c17f8fa0-7f6b-4df2-85a4-bab57e976531'
 const projectAId = 'e17f8fa0-7f6b-4df2-85a4-bab57e976531'
 const projectBId = 'e17f8fa0-7f6b-4df2-85a4-bab57e976532'
 const frontendOrigin = 'http://localhost:5173'
+const legacyTaskStartDate = new Date(Date.now() - 24 * 60 * 60 * 1000)
+  .toISOString()
+  .slice(0, 10)
+const legacyTaskDueAt = new Date(Date.now() - 60 * 60 * 1000).toISOString()
 
 interface TestServer {
   baseUrl: string
@@ -219,6 +223,11 @@ async function startTaskAuthorizationServer() {
       email: 'target@example.test',
       displayName: 'Target Member',
     },
+    {
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976536',
+      email: 'outside@example.test',
+      displayName: 'Outside User',
+    },
   ]
   const groupRoles = new Map([
     [user.id, 'owner'],
@@ -260,6 +269,37 @@ async function startTaskAuthorizationServer() {
   }
   const pool = {
     async query(text: string, values: unknown[] = []) {
+      if (text.includes('INSERT INTO project_memberships')) {
+        if (projectRoles.has(String(values[2]))) {
+          return { rows: [], rowCount: 0 }
+        }
+        projectRoles.set(String(values[2]), String(values[3]))
+        return {
+          rows: [{
+            project_id: String(values[1]),
+            user_id: String(values[2]),
+            role: String(values[3]),
+            joined_at: new Date().toISOString(),
+          }],
+          rowCount: 1,
+        }
+      }
+      if (text.includes('UPDATE project_memberships')) {
+        const targetId = String(values[2])
+        if (!projectRoles.has(targetId)) return { rows: [], rowCount: 0 }
+        projectRoles.delete(targetId)
+        return { rows: [{ user_id: targetId }], rowCount: 1 }
+      }
+      if (text.includes('SELECT id FROM projects') && text.includes('group_id = $2')) {
+        return values[0] === projectAId && values[1] === groupId
+          ? { rows: [{ id: projectAId }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('SELECT group_id FROM projects')) {
+        return values[0] === projectAId && values[1] === groupId
+          ? { rows: [{ group_id: groupId }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
       if (text.includes('FROM group_memberships') && text.includes('SELECT role')) {
         const role = values[0] === groupId ? groupRoles.get(String(values[1])) : undefined
         return role ? { rows: [{ role }], rowCount: 1 } : { rows: [], rowCount: 0 }
@@ -273,7 +313,8 @@ async function startTaskAuthorizationServer() {
             title: 'Authorization test task',
             status: 'todo',
             priority: 'medium',
-            due_at: null,
+            start_date: legacyTaskStartDate,
+            due_at: legacyTaskDueAt,
             group_id: groupId,
             project_id: projectAId,
           }],
@@ -378,6 +419,7 @@ async function startTaskAuthorizationServer() {
   return {
     baseUrl,
     cookies,
+    projectRoles,
     activeAssignees,
     assignmentStatuses,
     taskUpdates,
@@ -556,6 +598,96 @@ describe('group task assignment permissions', () => {
       },
     )
     assert.equal(noProjectAccessResponse.status, 403)
+  })
+
+  it('lets Project Admins manage members without allowing outsiders or duplicate access', async () => {
+    const outsiderId = 'b17f8fa0-7f6b-4df2-85a4-bab57e976536'
+    const add = (actorId: string, targetId: string) =>
+      requestAs(actorId, `/api/groups/${groupId}/projects/${projectAId}/members`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: targetId, role: 'admin' }),
+      })
+
+    const unrelatedMemberCannotReadProject = await requestAs(
+      otherMemberId,
+      `/api/groups/${groupId}/projects/${projectAId}`,
+    )
+    assert.equal(unrelatedMemberCannotReadProject.status, 403)
+
+    const added = await add(projectAdminId, otherMemberId)
+    assert.equal(added.status, 201)
+    assert.equal(server.projectRoles.get(otherMemberId), 'admin')
+
+    const duplicate = await add(projectAdminId, otherMemberId)
+    assert.equal(duplicate.status, 409)
+
+    const projectMemberCannotManage = await add(invitedUser.id, targetId)
+    assert.equal(projectMemberCannotManage.status, 403)
+
+    const outsider = await add(projectAdminId, outsiderId)
+    assert.equal(outsider.status, 400)
+    assert.equal(server.projectRoles.has(outsiderId), false)
+
+    const removed = await requestAs(
+      projectAdminId,
+      `/api/groups/${groupId}/projects/${projectAId}/members/${otherMemberId}`,
+      { method: 'DELETE' },
+    )
+    assert.equal(removed.status, 204)
+    const noLongerCanOpenProject = await requestAs(
+      otherMemberId,
+      `/api/groups/${groupId}/projects/${projectAId}`,
+    )
+    assert.equal(noLongerCanOpenProject.status, 403)
+  })
+
+  it('rejects past time fields in shared, project, and child group tasks', async () => {
+    const pastDate = new Date(Date.now() - 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10)
+    const pastDue = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+    const createTask = (body: Record<string, unknown>) =>
+      requestAs(user.id, `/api/groups/${groupId}/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+
+    const shared = await createTask({ title: 'Past group task', startDate: pastDate })
+    const project = await createTask({
+      title: 'Past project task',
+      projectId: projectAId,
+      dueAt: pastDue,
+    })
+    const child = await createTask({
+      title: 'Past child task',
+      projectId: projectAId,
+      parentTaskId: 'f17f8fa0-7f6b-4df2-85a4-bab57e976531',
+      startDate: pastDate,
+    })
+
+    assert.equal(shared.status, 400)
+    assert.equal(project.status, 400)
+    assert.equal(child.status, 400)
+  })
+
+  it('allows editing a legacy project task without changing its past schedule', async () => {
+    const response = await requestAs(
+      projectAdminId,
+      `/api/groups/${groupId}/tasks/f17f8fa0-7f6b-4df2-85a4-bab57e976531`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Updated legacy project task',
+          startDate: legacyTaskStartDate,
+          dueAt: legacyTaskDueAt,
+        }),
+      },
+    )
+
+    assert.equal(response.status, 200)
   })
 })
 
