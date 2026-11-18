@@ -292,7 +292,7 @@ export default function Dashboard({
 
       <div className="tasks-content dashboard-content">
         <section className="dashboard-welcome">
-          <div>
+          <div className="dashboard-welcome-copy">
             <p className="section-eyebrow">TỔNG QUAN CÔNG VIỆC</p>
             <h1>
               {overview ? `${getGreeting(new Date(currentTime).getHours())}, ` : 'Xin chào, '}
@@ -309,9 +309,16 @@ export default function Dashboard({
                 : 'Đang tải ngày hiện tại…'}
             </p>
           </div>
-          <button className="button button--primary" type="button" onClick={onOpenTasks}>
-            Xem công việc của tôi
-          </button>
+          <div className="dashboard-welcome-actions">
+            <button className="button button--primary" type="button" onClick={onOpenTasks}>
+              Xem công việc của tôi
+            </button>
+          </div>
+          <div className="dashboard-hero-decoration" aria-hidden="true">
+            <span className="dashboard-orbit dashboard-orbit--one" />
+            <span className="dashboard-orbit dashboard-orbit--two" />
+            <span className="dashboard-hero-dot" />
+          </div>
         </section>
 
         {error ? (
@@ -340,11 +347,11 @@ export default function Dashboard({
                 ))
               ) : (
                 [
-                  { label: 'Công việc của tôi', value: stats.total, tone: 'green' },
-                  { label: 'Chưa bắt đầu', value: stats.todo, tone: 'gray' },
-                  { label: 'Đang thực hiện', value: stats.in_progress, tone: 'amber' },
-                  { label: 'Đã hoàn thành', value: stats.done, tone: 'blue' },
-                  { label: 'Quá hạn', value: stats.overdue, tone: 'red' },
+                  { label: 'Công việc của tôi', value: stats.total, tone: 'green', icon: '◎' },
+                  { label: 'Chưa bắt đầu', value: stats.todo, tone: 'gray', icon: '○' },
+                  { label: 'Đang thực hiện', value: stats.in_progress, tone: 'amber', icon: '◒' },
+                  { label: 'Đã hoàn thành', value: stats.done, tone: 'blue', icon: '✓' },
+                  { label: 'Quá hạn', value: stats.overdue, tone: 'red', icon: '!' },
                 ].map((item) => (
                   <button
                     className={`dashboard-stat-card dashboard-stat-card--${item.tone}`}
@@ -352,7 +359,8 @@ export default function Dashboard({
                     type="button"
                     onClick={onOpenTasks}
                   >
-                    <span>{item.label}</span>
+                    <span className="dashboard-stat-icon" aria-hidden="true">{item.icon}</span>
+                    <span className="dashboard-stat-label">{item.label}</span>
                     <strong>{item.value}</strong>
                   </button>
                 ))

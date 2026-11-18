@@ -5,6 +5,7 @@ import type { Pool } from 'pg'
 import type { AuthService } from './auth.js'
 import { createRequireAuth } from './auth-routes.js'
 import { isValidTimestamp, taskTimeValidationError } from './task-time.js'
+import { getNotificationHub, type NotificationEvent } from './notification-hub.js'
 
 const groupRoles = ['owner', 'admin', 'member'] as const
 const projectRoles = ['admin', 'member'] as const
@@ -290,6 +291,7 @@ export function createGroupRouter(
 ) {
   const router = Router()
   const requireAuth = createRequireAuth(authService, cookieOptions)
+  const notificationHub = getNotificationHub(pool)
   router.use(requireAuth)
 
   router.get('/', asyncRoute(async (request, response) => {
@@ -1120,7 +1122,7 @@ export function createGroupRouter(
          VALUES ($1, $2, 'group_invitation_created', 'invitation', $3, $4::jsonb)`,
         [groupId, userId, invitation.id, JSON.stringify({ email: normalizedEmail, role })],
       )
-      await client.query(
+      const notificationResult = await client.query<NotificationEvent>(
         `INSERT INTO notifications (
            recipient_user_id, group_id, type, target_type, target_id,
            payload, expires_at, invitation_id
@@ -1141,10 +1143,14 @@ export function createGroupRouter(
          JOIN users recipient ON lower(recipient.email) = lower(gi.email)
            AND recipient.deleted_at IS NULL
          WHERE gi.id = $1
-         ON CONFLICT (invitation_id) WHERE invitation_id IS NOT NULL DO NOTHING`,
+         ON CONFLICT (invitation_id) WHERE invitation_id IS NOT NULL DO NOTHING
+         RETURNING id, recipient_user_id, group_id, type, target_type, target_id, payload, created_at`,
         [invitation.id],
       )
       await client.query('COMMIT')
+      for (const notification of notificationResult.rows) {
+        notificationHub.publishNotification(notification)
+      }
     } catch (error) {
       await client.query('ROLLBACK')
       throw error
@@ -2508,8 +2514,9 @@ export function createGroupRouter(
          VALUES ($1, $2, 'task_created', 'task', $3, $4::jsonb)`,
         [groupId, userId, task.id, JSON.stringify({ title: task.title, projectId: projectId ?? null })],
       )
+      let createdNotifications: NotificationEvent[] = []
       if (uniqueAssignees.length > 0) {
-        await client.query(
+        const notificationResult = await client.query<NotificationEvent>(
           `INSERT INTO notifications (
              recipient_user_id, group_id, type, target_type, target_id, payload
            )
@@ -2520,11 +2527,17 @@ export function createGroupRouter(
              )
            FROM users u
            WHERE u.id = ANY($4::uuid[])
-             AND u.deleted_at IS NULL`,
-          [task.id, groupId, task.title, uniqueAssignees],
+           AND u.deleted_at IS NULL
+           AND u.id <> $5
+           RETURNING id, recipient_user_id, group_id, type, target_type, target_id, payload, created_at`,
+          [task.id, groupId, task.title, uniqueAssignees, userId],
         )
+        createdNotifications = notificationResult.rows
       }
       await client.query('COMMIT')
+      for (const notification of createdNotifications) {
+        notificationHub.publishNotification(notification)
+      }
 
       response.status(201).json({ task })
     } catch (error) {
@@ -2953,8 +2966,9 @@ export function createGroupRouter(
           )
         }
       }
+      let createdNotifications: NotificationEvent[] = []
       if (newlyAssignedIds.length > 0) {
-        await client.query(
+        const notificationResult = await client.query<NotificationEvent>(
           `INSERT INTO notifications (
              recipient_user_id, group_id, type, target_type, target_id, payload
            )
@@ -2966,9 +2980,12 @@ export function createGroupRouter(
            FROM users u
            JOIN tasks t ON t.id = $1
            WHERE u.id = ANY($3::uuid[])
-             AND u.deleted_at IS NULL`,
-          [taskId, groupId, newlyAssignedIds],
+             AND u.deleted_at IS NULL
+             AND u.id <> $4
+           RETURNING id, recipient_user_id, group_id, type, target_type, target_id, payload, created_at`,
+          [taskId, groupId, newlyAssignedIds, userId],
         )
+        createdNotifications = notificationResult.rows
         await client.query(
           `INSERT INTO activity_logs (
              group_id, actor_user_id, event_type, target_type, target_id, metadata
@@ -2990,6 +3007,9 @@ export function createGroupRouter(
         )
       }
       await client.query('COMMIT')
+      for (const notification of createdNotifications) {
+        notificationHub.publishNotification(notification)
+      }
     } catch (error) {
       await client.query('ROLLBACK')
       throw error

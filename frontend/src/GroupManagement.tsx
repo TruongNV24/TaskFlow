@@ -1535,7 +1535,7 @@ export default function GroupManagement({
           </div>
         </header>
         <div className="tasks-content">
-          <div className="page-heading">
+          <div className="page-heading project-workspace-header">
             <div>
               <p className="section-eyebrow">PROJECT · {selectedProject.status === 'completed' ? 'HOÀN THÀNH' : 'ĐANG THỰC HIỆN'}</p>
               <h1>{selectedProject.name}</h1>
@@ -1702,7 +1702,7 @@ export default function GroupManagement({
         </header>
 
         <div className="tasks-content">
-          <div className="page-heading">
+          <div className="page-heading group-workspace-heading">
             <div>
               <p className="section-eyebrow">QUẢN LÝ NHÓM</p>
               <h1>Nhóm của bạn</h1>
@@ -1796,7 +1796,7 @@ export default function GroupManagement({
       </header>
 
       <div className="tasks-content">
-        <div className="page-heading">
+        <div className="page-heading group-workspace-heading">
           <div>
             <p className="section-eyebrow">NHÓM</p>
             <h1>{groupDetail.name}</h1>

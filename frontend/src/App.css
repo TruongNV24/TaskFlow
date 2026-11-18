@@ -2,7 +2,11 @@
   display: flex;
   flex-direction: column;
   min-height: 100vh;
-  padding: 0 7vw;
+  padding: 0 clamp(24px, 6vw, 88px);
+  background:
+    radial-gradient(circle at 8% 18%, rgb(56 189 248 / 11%), transparent 24rem),
+    radial-gradient(circle at 88% 76%, rgb(22 134 106 / 10%), transparent 28rem),
+    #f8fafc;
 }
 
 .app-header,
@@ -13,8 +17,8 @@
 }
 
 .app-header {
-  min-height: 88px;
-  border-bottom: 1px solid #e8e9ee;
+  min-height: 84px;
+  border-bottom: 1px solid rgb(226 232 240 / 90%);
 }
 
 .brand {
@@ -30,13 +34,14 @@
 
 .brand-mark {
   display: grid;
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 38px;
   place-items: center;
-  border-radius: 11px;
-  background: #286b55;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #16866a, #38bdf8);
   color: white;
   font-size: 17px;
+  box-shadow: 0 8px 18px rgb(22 134 106 / 20%);
 }
 
 .stage-label,
@@ -46,9 +51,9 @@
 }
 
 .welcome {
-  width: min(100%, 1120px);
+  width: min(100%, 1180px);
   margin: auto;
-  padding: 76px 0;
+  padding: clamp(48px, 8vh, 86px) 0;
 }
 
 .eyebrow {
@@ -61,18 +66,18 @@
 
 .welcome-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 430px);
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 440px);
   align-items: center;
-  gap: clamp(40px, 8vw, 100px);
+  gap: clamp(44px, 8vw, 104px);
 }
 
 .welcome-intro h1 {
   max-width: 620px;
   margin: 0;
-  color: #182230;
-  font-size: clamp(38px, 6vw, 60px);
-  font-weight: 650;
-  letter-spacing: -2.8px;
+  color: #172033;
+  font-size: clamp(40px, 6vw, 68px);
+  font-weight: 760;
+  letter-spacing: -3.4px;
   line-height: 1.08;
 }
 
@@ -127,11 +132,13 @@
 }
 
 .auth-card {
-  padding: 32px;
-  border: 1px solid #e5e8ec;
-  border-radius: 18px;
+  position: relative;
+  padding: 34px;
+  border: 1px solid rgb(255 255 255 / 75%);
+  border-radius: 22px;
   background: #fff;
-  box-shadow: 0 16px 48px rgb(24 34 48 / 8%);
+  box-shadow: 0 24px 64px rgb(30 64 175 / 10%), 0 8px 24px rgb(15 23 42 / 5%);
+  backdrop-filter: blur(10px);
 }
 
 .auth-card h2 {
@@ -172,29 +179,32 @@
 
 .login-form input {
   width: 100%;
-  min-height: 46px;
+  min-height: 48px;
   margin-bottom: 18px;
-  padding: 0 12px;
-  border: 1px solid #d0d5dd;
-  border-radius: 9px;
+  padding: 0 14px;
+  border: 1px solid #dfe3ec;
+  border-radius: 11px;
+  background: #fbfcfe;
   color: #182230;
   font: inherit;
 }
 
 .login-form input:focus {
-  border-color: #286b55;
-  outline: 3px solid rgb(40 107 85 / 14%);
+  border-color: #16866a;
+  outline: 3px solid rgb(22 134 106 / 12%);
+  background: #fff;
 }
 
 .primary-button {
   display: inline-flex;
-  min-height: 46px;
+  min-height: 48px;
   align-items: center;
   justify-content: center;
   padding: 0 18px;
   border: 0;
-  border-radius: 9px;
-  background: #286b55;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #16866a, #11755c);
+  box-shadow: 0 10px 22px rgb(22 134 106 / 16%);
   color: #fff;
   font: inherit;
   font-size: 14px;

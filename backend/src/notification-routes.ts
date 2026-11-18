@@ -3,6 +3,7 @@ import type { Request, Response } from 'express'
 import type { Pool } from 'pg'
 import type { AuthService } from './auth.js'
 import { createRequireAuth } from './auth-routes.js'
+import { getNotificationHub } from './notification-hub.js'
 
 function asyncRoute(
   action: (request: Request, response: Response) => Promise<void>,
@@ -29,6 +30,28 @@ function isUuid(value: string | undefined): value is string {
   )
 }
 
+function isSafePushEndpoint(value: string): boolean {
+  if (value.length > 2048) return false
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'https:' || url.username || url.password) return false
+    const hostname = url.hostname.toLowerCase()
+    if (
+      hostname === 'localhost' ||
+      hostname === '::1' ||
+      hostname.endsWith('.localhost') ||
+      /^10(?:\.\d{1,3}){3}$/.test(hostname) ||
+      /^127(?:\.\d{1,3}){3}$/.test(hostname) ||
+      /^169\.254(?:\.\d{1,3}){2}$/.test(hostname) ||
+      /^192\.168(?:\.\d{1,3}){2}$/.test(hostname) ||
+      /^172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}$/.test(hostname)
+    ) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function createNotificationRouter(
   pool: Pool,
   authService: AuthService,
@@ -41,6 +64,101 @@ export function createNotificationRouter(
 ) {
   const router = Router()
   router.use(createRequireAuth(authService, cookieOptions))
+  const hub = getNotificationHub(pool)
+
+  router.get('/push/vapid-public-key', asyncRoute(async (_request, response) => {
+    if (!hub.isPushConfigured() || !hub.getPublicKey()) {
+      response.status(503).json({
+        error: 'push_unavailable',
+        message: 'Thông báo đẩy chưa được cấu hình trên máy chủ.',
+      })
+      return
+    }
+    response.json({ publicKey: hub.getPublicKey() })
+  }))
+
+  router.get('/push/status', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    if (!userId) return
+    const result = await pool.query<{ subscription_count: number }>(
+      `SELECT count(*)::int AS subscription_count
+       FROM push_subscriptions
+       WHERE user_id = $1`,
+      [userId],
+    )
+    response.json({
+      supportedByServer: hub.isPushConfigured(),
+      subscriptionCount: result.rows[0]?.subscription_count ?? 0,
+    })
+  }))
+
+  router.post('/push/subscriptions', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    if (!userId) return
+    const subscription = request.body?.subscription ?? request.body
+    const endpoint =
+      typeof subscription?.endpoint === 'string' ? subscription.endpoint : ''
+    const p256dh =
+      typeof subscription?.keys?.p256dh === 'string'
+        ? subscription.keys.p256dh
+        : ''
+    const auth =
+      typeof subscription?.keys?.auth === 'string'
+        ? subscription.keys.auth
+        : ''
+    if (!endpoint || !p256dh || !auth || !isSafePushEndpoint(endpoint)) {
+      response.status(400).json({
+        error: 'invalid_subscription',
+        message: 'Đăng ký thông báo đẩy không hợp lệ.',
+      })
+      return
+    }
+    await pool.query(
+      `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (endpoint)
+       DO UPDATE SET
+         user_id = EXCLUDED.user_id,
+         p256dh = EXCLUDED.p256dh,
+         auth = EXCLUDED.auth,
+         updated_at = now()`,
+      [userId, endpoint, p256dh, auth],
+    )
+    response.status(201).json({ subscribed: true })
+  }))
+
+  router.delete('/push/subscriptions', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    if (!userId) return
+    const endpoint = typeof request.body?.endpoint === 'string'
+      ? request.body.endpoint
+      : ''
+    if (!endpoint) {
+      await pool.query(
+        'DELETE FROM push_subscriptions WHERE user_id = $1',
+        [userId],
+      )
+    } else {
+      await pool.query(
+        'DELETE FROM push_subscriptions WHERE user_id = $1 AND endpoint = $2',
+        [userId, endpoint],
+      )
+    }
+    response.status(204).end()
+  }))
+
+  router.get('/stream', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    if (!userId) return
+    response.status(200)
+    response.setHeader('Content-Type', 'text/event-stream')
+    response.setHeader('Cache-Control', 'no-cache, no-transform')
+    response.setHeader('Connection', 'keep-alive')
+    response.flushHeaders()
+    response.write(`data: ${JSON.stringify({ event: 'connected' })}\n\n`)
+    const remove = hub.addClient(userId, response)
+    request.on('close', remove)
+  }))
 
   router.get('/', asyncRoute(async (request, response) => {
     const userId = request.authenticatedUser?.id
@@ -124,13 +242,46 @@ export function createNotificationRouter(
       return
     }
 
-    await pool.query(
+    const result = await pool.query<{ id: string }>(
       `UPDATE notifications
        SET read_at = now()
-       WHERE recipient_user_id = $1 AND read_at IS NULL`,
+       WHERE recipient_user_id = $1 AND read_at IS NULL
+       RETURNING id`,
       [userId],
     )
+    hub.publishRead(
+      userId,
+      result.rows.map((row) => row.id),
+    )
     response.status(204).end()
+  }))
+
+  router.post('/read', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    if (!userId) return
+    const notificationIds = Array.isArray(request.body?.notificationIds)
+      ? request.body.notificationIds.filter(
+          (id: unknown): id is string =>
+            typeof id === 'string' && isUuid(id),
+        )
+      : []
+    if (notificationIds.length === 0) {
+      response.status(400).json({
+        error: 'invalid_notification',
+        message: 'Danh sách thông báo không hợp lệ.',
+      })
+      return
+    }
+    const result = await pool.query<{ id: string }>(
+      `UPDATE notifications
+       SET read_at = COALESCE(read_at, now())
+       WHERE id = ANY($1::uuid[]) AND recipient_user_id = $2
+       RETURNING id`,
+      [notificationIds, userId],
+    )
+    const readIds = result.rows.map((row) => row.id)
+    if (readIds.length > 0) hub.publishRead(userId, readIds)
+    response.json({ readIds })
   }))
 
   router.patch('/:notificationId/read', asyncRoute(async (request, response) => {
@@ -168,6 +319,7 @@ export function createNotificationRouter(
       })
       return
     }
+    hub.publishRead(userId, [notificationId])
 
     response.status(204).end()
   }))

@@ -647,6 +647,70 @@ export default function MyTasks({
   }, [])
 
   useEffect(() => {
+    let active = true
+    const channel =
+      'BroadcastChannel' in window
+        ? new BroadcastChannel('taskflow-notifications')
+        : null
+
+    async function refreshUnreadAndNotify(title?: string, broadcast = true) {
+      try {
+        const response = await fetch('/api/notifications', {
+          credentials: 'include',
+        })
+        if (!response.ok) return
+        const result: { unreadCount: number } = await response.json()
+        if (active) setUnreadNotificationCount(result.unreadCount)
+        window.dispatchEvent(new Event('taskflow-notifications-updated'))
+        if (title) showToast(title)
+        if (broadcast) channel?.postMessage({ type: 'sync' })
+      } catch {
+        // Realtime will retry through the EventSource connection.
+      }
+    }
+
+    const eventSource = new EventSource('/api/notifications/stream', {
+      withCredentials: true,
+    })
+    eventSource.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data) as {
+          event: string
+          notification?: {
+            payload?: Record<string, unknown>
+          }
+        }
+        if (data.event === 'notification') {
+          const title =
+            typeof data.notification?.payload?.title === 'string'
+              ? data.notification.payload.title
+              : 'Bạn có thông báo mới'
+          void refreshUnreadAndNotify(title)
+        } else if (data.event === 'notifications-read') {
+          void refreshUnreadAndNotify()
+        }
+      } catch {
+        // Ignore malformed or heartbeat SSE frames.
+      }
+    }
+    eventSource.onerror = () => {
+      // The browser automatically reconnects SSE with the session cookie.
+    }
+
+    if (channel) {
+      channel.onmessage = () => {
+        void refreshUnreadAndNotify(undefined, false)
+      }
+    }
+
+    return () => {
+      active = false
+      eventSource.close()
+      channel?.close()
+    }
+  }, [])
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearch(search.trim())
       setPage(1)
@@ -908,7 +972,7 @@ export default function MyTasks({
       </header>
 
       <div className="tasks-content">
-        <div className="page-heading">
+        <div className="page-heading task-workspace-heading">
           <div>
             <p className="section-eyebrow">CÁ NHÂN</p>
             <h1>Công việc của tôi</h1>
@@ -920,19 +984,19 @@ export default function MyTasks({
         </div>
 
         <section className="task-stats" aria-label="Thống kê công việc">
-          <div className="stat-item">
+          <div className="stat-item stat-item--total">
             <span className="stat-marker stat-marker--total" />
             <div><span>Tổng công việc</span><strong>{stats.total}</strong></div>
           </div>
-          <div className="stat-item">
+          <div className="stat-item stat-item--todo">
             <span className="stat-marker stat-marker--todo" />
             <div><span>Chưa bắt đầu</span><strong>{stats.todo}</strong></div>
           </div>
-          <div className="stat-item">
+          <div className="stat-item stat-item--progress">
             <span className="stat-marker stat-marker--progress" />
             <div><span>Đang thực hiện</span><strong>{stats.in_progress}</strong></div>
           </div>
-          <div className="stat-item">
+          <div className="stat-item stat-item--done">
             <span className="stat-marker stat-marker--done" />
             <div><span>Đã hoàn thành</span><strong>{stats.done}</strong></div>
           </div>

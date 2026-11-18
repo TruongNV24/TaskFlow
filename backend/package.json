@@ -21,7 +21,8 @@
     "express-session": "^1.19.0",
     "node-pg-migrate": "^9.0.0",
     "nodemailer": "^10.2.1",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@types/connect-pg-simple": "^7.0.3",
@@ -30,6 +31,7 @@
     "@types/express-session": "^1.19.0",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.23.1",
+    "@types/web-push": "^3.6.4",
     "tsx": "^4.20.6",
     "typescript": "~6.0.3"
   }
