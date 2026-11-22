@@ -1,10 +1,51 @@
 # TaskFlow Database Design and Schema Status
 
+## Quyết định kiến trúc mới: không triển khai Organization
+
+Kiến trúc mục tiêu được chốt không có Organization hoặc Department.
+
+- Personal Workspace giữ Project và Task cá nhân.
+- Team tái sử dụng `groups`, `group_memberships` và `group_invitations`.
+- Project cộng tác tái sử dụng `projects` và `project_memberships`.
+- Quan hệ nhiều-nhiều Project–Team được tách thành `project_teams`.
+- Thành viên tham gia Project được phân biệt thành Project Access (`project_memberships`) và Team participation (`project_team_members`) để không gộp hai quyền.
+- `/api/groups/**` và `/groups/...` được giữ tương thích trong quá trình chuyển nghiệp vụ sang ngôn ngữ Team.
+
+## Trạng thái sau migration Team–Project (2026-11-20)
+
+Migration `20261120000100_team_project_participation` đã được áp dụng trên PostgreSQL 18.6 sau preflight và thử nghiệm trên clone đã restore từ backup. Không có Organization/Department, không sửa migration cũ, không đổi Backend/API hoặc Frontend.
+
+Để giữ tương thích với Backend hiện tại:
+
+- Bảng legacy `project_memberships(group_id,project_id,user_id)` và API `/api/groups/**` vẫn giữ nguyên.
+- Bảng mới `project_access_memberships(project_id,user_id)` là lớp Project-wide access trong giai đoạn expand; backend cutover và contract chưa thực hiện.
+- Mỗi Project có `project_manager_user_id`; Project mới được gán Manager từ owner/creator qua trigger và được cấp Project access.
+- Không tạo `project_teams` từ `projects.group_id`. Bốn bảng Team/Assignment mới hiện rỗng.
+- `task_assignees.assignment_kind='legacy'` giữ nguyên diễn giải dữ liệu/API cũ; `direct` và `team` là hai loại assignment mới. `team_id IS NULL` một mình không phân biệt được assignment direct với legacy.
+
+Reconciliation sau migration: `projects=4`, `project_memberships=4`, `tasks=24`, `task_assignees=16`, `notifications=14`, `activity_logs=28` — bằng baseline. Project access mới có 6 row active; không có Team participation hoặc Team Task Assignment nào được tự tạo.
+
+## Quyết định Team tham gia Project
+
+- Project Manager mời Team; lời mời có PENDING/ACCEPTED/REJECTED/CANCELLED.
+- Chỉ Group Owner hiện hành (Team Leader legacy) phản hồi lời mời.
+- ACCEPTED tự tạo/reactivate `project_teams`; thành viên chỉ được tham gia sau khi được chọn trong `project_team_members`.
+- Project Team Leader là người riêng theo từng Project Team, phải là active Project Team Member. Team Leader bên ngoài Project không được suy ra thành Project Team Leader.
+- Project access và Team participation là hai quan hệ độc lập.
+
+## Quyết định Task Assignment đã triển khai
+
+`task_team_assignments` lưu phần việc giao cho Team; `task_assignees` tiếp tục là source of truth cho từng cá nhân và không mất multi-assignee/status/history.
+
+- `task_assignees` loại `legacy` duy trì điều kiện group membership cũ; loại `direct` yêu cầu Project access nhưng không đòi Team membership; loại `team` đòi Project access, active `project_team_members` và Team assignment ACCEPTED/IN_PROGRESS.
+- Archive/restore giữ trạng thái Team Assignment và tạm đặt/xóa `released_at`; kết thúc Project Team hủy assignment Team và kết thúc assignee Team; rời Team kết thúc membership/assignee nhưng không tự hủy Team responsibility.
+- Các transition ứng dụng vẫn cần Backend authorization. Migration này chưa thêm API nghiệp vụ mới.
+
 ## 1. Mục đích và nguồn xác minh
 
-Tài liệu mô tả schema PostgreSQL TaskFlow theo phương án B và trạng thái triển khai thực tế. Schema đã được xác minh trực tiếp trên PostgreSQL 18 local, database `taskflow`, ngày 2026-10-27; không đưa thông tin bí mật vào tài liệu.
+Tài liệu mô tả schema PostgreSQL TaskFlow và trạng thái triển khai thực tế. Sau migration 2026-11-20, database `taskflow` có 28 bảng nghiệp vụ và bảng kỹ thuật `pgmigrations`; dữ liệu hiện có được giữ nguyên.
 
-Hiện trạng được đối chiếu với migration `backend/migrations/20261023000100_initial_schema.cjs`, bảy migration tiếp theo và metadata PostgreSQL. Migration khởi tạo không bị sửa hoặc chạy lại. Database có đủ 21 bảng nghiệp vụ và bảng kỹ thuật `pgmigrations`; cả 21 bảng nghiệp vụ có 0 bản ghi tại thời điểm xác minh.
+Migration khởi tạo và các migration đã chạy trước đó không bị sửa hoặc chạy lại. Các kết quả audit và post-migration được ghi trong [database-pre-implementation-audit.md](./database-pre-implementation-audit.md).
 
 ### Migration history đã xác minh
 
@@ -17,28 +58,39 @@ Hiện trạng được đối chiếu với migration `backend/migrations/20261
 7. `20261027000600_task_collaboration_and_activity`
 8. `20261027000700_notifications`
 9. `20261027000800_user_sessions`
+10. `20261030000100_task_start_tracking`
+11. `20261031000100_task_assignment_status`
+12. `20261031000200_project_lifecycle`
+13. `20261031000300_group_invitation_responses`
+14. `20261101000100_group_invitation_notifications`
+15. `20261101000200_task_assignment_aggregate`
+16. `20261101000300_task_hierarchy`
+17. `20261110000100_personal_task_hierarchy`
+18. `20261118000100_push_subscriptions`
+19. `20261120000100_team_project_participation`
 
-Sau lần xác minh schema ngày 2026-10-27, repository bổ sung các migration `20261030000100_task_start_tracking`, `20261031000100_task_assignment_status`, `20261031000200_project_lifecycle`, `20261031000300_group_invitation_responses` và `20261101000100_group_invitation_notifications`. Các migration mới không chỉnh sửa migration đã áp dụng; `20261101000100_group_invitation_notifications` cần được chạy trên môi trường PostgreSQL trước khi dùng API notification mới. Trạng thái áp dụng của migration mới nhất chưa được xác minh trong phiên này.
+Migration Team–Project là migration mới duy nhất trong giai đoạn này; không sửa/chạy lại migration cũ.
 
 ### Trạng thái bảng
 
-- Năm bảng `users`, `groups`, `group_memberships`, `projects`, `tasks` đã được mở rộng.
-- Mười sáu bảng còn lại đã được tạo theo các migration ở trên.
-- `pgmigrations` là bảng kỹ thuật, không tính trong 21 bảng nghiệp vụ.
+- Database có 28 bảng nghiệp vụ; `pgmigrations` là bảng kỹ thuật.
+- Năm bảng Team/Project được thêm hoặc mở rộng: `project_access_memberships`, `project_team_invitations`, `project_teams`, `project_team_members`, `task_team_assignments`; `projects` và `task_assignees` được mở rộng.
 - Schema hiện diện không đồng nghĩa chức năng CRUD, phân quyền HTTP, đăng ký/đăng nhập, gửi email hoặc upload file đã được triển khai.
 
 PostgreSQL dùng `uuid` làm khóa chính và `timestamptz` cho thời điểm nghiệp vụ. Backend hiện dùng `pg` và `node-pg-migrate`; chưa có ORM, repository nghiệp vụ hoặc model persistence trong mã nguồn được kiểm tra. Tệp đính kèm được thiết kế lưu nội dung ngoài PostgreSQL.
 
 ## 2. Tổng quan phạm vi
 
-Phương án B có **21 bảng nghiệp vụ**. Bảng kỹ thuật `pgmigrations` không tính trong số này.
+Database hiện có **28 bảng nghiệp vụ**. Bảng kỹ thuật `pgmigrations` không tính trong số này.
 
 ### Trạng thái triển khai đã xác minh
 
 | Trạng thái | Bảng |
 |---|---|
 | Đã mở rộng từ schema ban đầu | `users`, `groups`, `group_memberships`, `projects`, `tasks` |
-| Đã tạo | `user_settings`, `group_invitations`, `project_memberships`, `task_assignees`, `labels`, `task_labels`, `task_dependencies`, `task_checklists`, `task_checklist_items`, `task_comments`, `attachments`, `activity_logs`, `notifications`, `notification_preferences`, `password_reset_tokens`, `email_verification_tokens` |
+| Đã mở rộng bởi migration 2026-11-20 | `projects`, `task_assignees` |
+| Đã tạo trước đó | `user_settings`, `group_invitations`, `project_memberships`, `task_assignees`, `labels`, `task_labels`, `task_dependencies`, `task_checklists`, `task_checklist_items`, `task_comments`, `attachments`, `activity_logs`, `notifications`, `notification_preferences`, `password_reset_tokens`, `email_verification_tokens`, `user_sessions`, `push_subscriptions` |
+| Đã tạo trong migration 2026-11-20 | `project_access_memberships`, `project_team_invitations`, `project_teams`, `project_team_members`, `task_team_assignments` |
 | Bảng kỹ thuật ngoài số bảng nghiệp vụ | `pgmigrations` |
 
 ## 3. Quy ước dữ liệu và quyền truy cập
@@ -207,6 +259,56 @@ Unique partial `(group_id, lower(email))` cho lời mời chưa accepted/revoked
 FK `(project_id,group_id)` tới project và `(group_id,user_id)` tới membership nhóm. Trigger giới hạn membership mới cho thành viên active. Khi user rời nhóm, `left_at` được ghi nhưng row được giữ. Quyền của group owner/admin ngoài các row project membership phải được xác định trong authorization service; DB chưa tự cấp quyền API.
 
 API chỉ cho phép thành viên nhóm hiện hành được thêm vào project; thành viên project không bị suy ra tự động từ membership nhóm. Group Owner/Admin và Project Admin có thể quản lý thành viên, còn Project Member không có quyền quản lý. Thêm trùng trả conflict; gỡ thành viên ghi `left_at` để thu hồi quyền và trigger hiện có kết thúc assignment đang hoạt động mà không xóa lịch sử.
+
+#### `project_team_invitations` — **Thiết kế đề xuất**
+
+Mục đích: lưu vòng đời lời mời một Team tham gia một Project.
+
+| Cột đề xuất | Kiểu | Ràng buộc |
+|---|---|---|
+| `id` | `uuid` | PK |
+| `project_id` | `uuid` | FK `projects.id`, không NULL |
+| `team_id` | `uuid` | FK `groups.id`, không NULL |
+| `invited_by_user_id` | `uuid` | User Project Manager/authorized inviter |
+| `responded_by_user_id` | `uuid` | NULL đến khi Team Leader phản hồi |
+| `status` | `text` | CHECK PENDING/ACCEPTED/REJECTED/CANCELLED |
+| `responded_at` | `timestamptz` | NULL cho PENDING/CANCELLED tùy state |
+| `expires_at` | `timestamptz` | Có; pending invitation hết hạn |
+| `created_at`, `updated_at` | `timestamptz` | Audit timestamps |
+
+Không dùng partial unique `(project_id,team_id)` vì Team có thể được mời lại sau REJECTED/CANCELLED. Khi PENDING, partial unique `(project_id,team_id) WHERE status='PENDING'` ngăn lời mời trùng đang chờ. ACCEPTED tạo hoặc kích hoạt `project_teams`; REJECTED/CANCELLED không tạo quan hệ tham gia.
+
+Chỉ active Team Owner/Leader hoặc role Team Leader được policy chấp nhận mới được backend cho phép set ACCEPTED/REJECTED. Project Manager hoặc authorized member mới được CANCEL.
+
+#### `project_teams` — **Thiết kế đề xuất**
+
+Mục đích: quan hệ nhiều-nhiều giữa Project và Team sau chấp nhận.
+
+| Cột đề xuất | Kiểu | Ràng buộc |
+|---|---|---|
+| `project_id` | `uuid` | Composite PK; FK `projects.id` |
+| `team_id` | `uuid` | Composite PK; FK `groups.id` |
+| `responsibility` | `text` | Trách nhiệm Team trong Project |
+| `project_team_leader_user_id` | `uuid` | Active Team/Project member được chọn |
+| `joined_at`, `left_at` | `timestamptz` | Thời điểm tham gia/rời |
+| `created_at`, `updated_at` | `timestamptz` | Audit timestamps |
+
+Unique `(project_id,team_id)`. Khi left, giữ row và task/history; không hard delete.
+
+#### `project_team_members` — **Thiết kế đề xuất**
+
+Mục đích: chọn thành viên thực sự tham gia Project trong từng Team.
+
+| Cột đề xuất | Kiểu | Ràng buộc |
+|---|---|---|
+| `project_id` | `uuid` | Composite PK; FK Project |
+| `team_id` | `uuid` | Composite PK; FK Team |
+| `user_id` | `uuid` | Composite PK; FK User |
+| `joined_at`, `left_at` | `timestamptz` | Membership interval |
+
+Composite FK cần bảo đảm row là active member của Team, active member của Project và tồn tại `project_teams` đã ACCEPTED. Không dùng JSON array.
+
+PK `(project_id,team_id,user_id)` cho phép cùng user tham gia nhiều Team trong một Project. Partial unique trên active rows `(project_id,team_id,user_id) WHERE left_at IS NULL`. Khi rời Team hoặc Project, set `left_at` thay vì xóa; kết thúc assignment liên quan theo policy và giữ lịch sử.
 
 #### `tasks` — **Đã mở rộng**
 

@@ -1,11 +1,17 @@
 import { randomBytes, createHash } from 'node:crypto'
 import { Router } from 'express'
 import type { Request, Response } from 'express'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import type { AuthService } from './auth.js'
 import { createRequireAuth } from './auth-routes.js'
 import { isValidTimestamp, taskTimeValidationError } from './task-time.js'
 import { getNotificationHub, type NotificationEvent } from './notification-hub.js'
+import {
+  resolveProjectAccess,
+  isIndependentProjectMember,
+  requireTeamLeader,
+  requireProjectTeamLeader,
+} from './authorization.js'
 
 const groupRoles = ['owner', 'admin', 'member'] as const
 const projectRoles = ['admin', 'member'] as const
@@ -75,20 +81,10 @@ async function getProjectAccess(
   pool: Pool,
   projectId: string,
   userId: string,
-): Promise<{ group_id: string; role: ProjectRole } | null> {
-  const result = await pool.query<{ group_id: string; role: ProjectRole }>(
-    `SELECT pm.group_id, pm.role
-     FROM project_memberships pm
-     JOIN projects p ON p.id = pm.project_id
-     WHERE pm.project_id = $1
-       AND pm.user_id = $2
-       AND pm.left_at IS NULL
-       AND p.archived_at IS NULL
-     LIMIT 1`,
-    [projectId, userId],
-  )
-
-  return result.rows[0] ?? null
+): Promise<{ group_id: string | null; role: ProjectRole } | null> {
+  const access = await resolveProjectAccess(pool, projectId, userId)
+  if (!access) return null
+  return { group_id: access.groupId, role: access.role }
 }
 
 async function ensureUserExists(pool: Pool, email: string): Promise<{ id: string; email: string } | null> {
@@ -168,6 +164,8 @@ function isValidTaskInput(body: unknown, requireTitle = true): body is {
   projectId?: string | null
   parentTaskId?: string | null
   assigneeUserIds?: string[]
+  assignmentKind?: 'legacy' | 'direct' | 'team' | 'none'
+  teamId?: string | null
 } {
   if (!isRecord(body)) {
     return false
@@ -248,6 +246,22 @@ function isValidTaskInput(body: unknown, requireTitle = true): body is {
     return false
   }
 
+  if (
+    'assignmentKind' in body &&
+    body.assignmentKind !== undefined &&
+    !['legacy', 'direct', 'team', 'none'].includes(String(body.assignmentKind))
+  ) {
+    return false
+  }
+
+  if (
+    'teamId' in body &&
+    body.teamId !== null &&
+    (typeof body.teamId !== 'string' || !uuidPattern.test(body.teamId))
+  ) {
+    return false
+  }
+
   return true
 }
 
@@ -266,6 +280,125 @@ function canManageTaskAssignments(
   projectRole: ProjectRole | null,
 ): boolean {
   return groupRole === 'owner' || groupRole === 'admin' || projectRole === 'admin'
+}
+
+interface TeamTaskAssignmentRecord {
+  id: string
+  task_id: string
+  project_id: string
+  team_id: string
+  status: string
+  assigned_at: string
+  created_at: string
+}
+
+async function lockEligibleProjectTeam(
+  client: PoolClient,
+  projectId: string,
+  teamId: string,
+): Promise<{ team_id: string; project_team_leader_user_id: string } | null> {
+  const result = await client.query<{
+    team_id: string
+    project_team_leader_user_id: string
+  }>(
+    `SELECT pt.team_id, pt.project_team_leader_user_id
+     FROM project_teams pt
+     JOIN project_team_invitations pti
+       ON pti.id = pt.accepted_invitation_id
+      AND pti.project_id = pt.project_id
+      AND pti.team_id = pt.team_id
+      AND pti.status = 'ACCEPTED'
+     JOIN project_team_members ptm
+       ON ptm.project_id = pt.project_id
+      AND ptm.team_id = pt.team_id
+      AND ptm.user_id = pt.project_team_leader_user_id
+      AND ptm.left_at IS NULL
+     JOIN project_access_memberships pam
+       ON pam.project_id = ptm.project_id
+      AND pam.user_id = ptm.user_id
+      AND pam.left_at IS NULL
+     JOIN group_memberships gm
+       ON gm.group_id = ptm.team_id
+      AND gm.user_id = ptm.user_id
+      AND gm.left_at IS NULL
+     WHERE pt.project_id = $1::uuid
+       AND pt.team_id = $2::uuid
+       AND pt.left_at IS NULL
+       AND pt.project_team_leader_user_id IS NOT NULL
+     FOR UPDATE OF pt`,
+    [projectId, teamId],
+  )
+  return result.rows[0] ?? null
+}
+
+async function createTeamTaskAssignment(
+  client: PoolClient,
+  input: {
+    taskId: string
+    projectId: string
+    teamId: string
+    teamLeaderUserId: string
+    assignedByUserId: string
+  },
+): Promise<{ assignment: TeamTaskAssignmentRecord; notification: NotificationEvent | null }> {
+  const assignmentResult = await client.query<TeamTaskAssignmentRecord>(
+    `INSERT INTO task_team_assignments (
+       task_id, project_id, team_id, assigned_by_user_id, status, assigned_at
+     )
+     VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'PENDING', now())
+     RETURNING id, task_id, project_id, team_id, status, assigned_at, created_at`,
+    [input.taskId, input.projectId, input.teamId, input.assignedByUserId],
+  )
+  const assignment = assignmentResult.rows[0]
+  if (!assignment) throw new Error('Task Team Assignment insert did not return a row.')
+
+  await client.query(
+    `INSERT INTO activity_logs (
+       group_id, actor_user_id, event_type, target_type, target_id, metadata
+     )
+     SELECT $1::uuid, $2::uuid, 'task_team_assigned',
+       'task_team_assignment', $3::uuid,
+       jsonb_build_object(
+         'project_id', $4::uuid::text,
+         'team_id', $1::uuid::text,
+         'task_id', $5::uuid::text
+       )
+     WHERE NOT EXISTS (
+       SELECT 1 FROM activity_logs
+       WHERE actor_user_id = $2::uuid
+         AND event_type = 'task_team_assigned'
+         AND target_type = 'task_team_assignment'
+         AND target_id = $3::uuid
+     )`,
+    [input.teamId, input.assignedByUserId, assignment.id, input.projectId, input.taskId],
+  )
+
+  const notificationResult = await client.query<NotificationEvent>(
+    `INSERT INTO notifications (
+       recipient_user_id, group_id, type, target_type, target_id, payload
+     )
+     SELECT $1::uuid, $2::uuid,
+       'TASK_TEAM_ASSIGNMENT_PENDING', 'task_team_assignment', $3::uuid,
+       jsonb_build_object(
+         'title', 'Task mới đang chờ Team tiếp nhận',
+         'message', 'Một Task thuộc Project đã được giao cho Team.'
+       )
+     WHERE NOT EXISTS (
+       SELECT 1 FROM notifications n
+       WHERE n.recipient_user_id = $1::uuid
+         AND n.type = 'TASK_TEAM_ASSIGNMENT_PENDING'
+         AND n.target_type = 'task_team_assignment'
+         AND n.target_id = $3::uuid
+     )
+     RETURNING id, recipient_user_id, group_id, type, target_type,
+       target_id, payload, created_at`,
+    [input.teamLeaderUserId, input.teamId, assignment.id],
+  )
+
+  return {
+    assignment,
+    notification: notificationResult.rows[0] ?? null,
+  }
 }
 
 export function createGroupRouter(
@@ -819,6 +952,28 @@ export function createGroupRouter(
       response.status(403).json({
         error: 'forbidden',
         message: 'Chỉ owner mới có thể xóa owner.',
+      })
+      return
+    }
+
+    const activeLeaderProjects = await pool.query<{ project_id: string }>(
+      `SELECT pt.project_id
+       FROM project_teams pt
+       JOIN project_team_members ptm
+         ON ptm.project_id = pt.project_id
+        AND ptm.team_id = pt.team_id
+        AND ptm.user_id = pt.project_team_leader_user_id
+       WHERE pt.team_id = $1
+         AND pt.project_team_leader_user_id = $2
+         AND pt.left_at IS NULL
+         AND ptm.left_at IS NULL`,
+      [groupId, targetUserId],
+    )
+    if (activeLeaderProjects.rows.length > 0) {
+      response.status(409).json({
+        error: 'project_team_leader_replacement_required',
+        message: 'Thành viên đang là Project Team Leader. Hãy thay thế Leader trong từng Project trước khi rời Team.',
+        projectIds: activeLeaderProjects.rows.map((row) => row.project_id),
       })
       return
     }
@@ -1672,8 +1827,7 @@ export function createGroupRouter(
       return
     }
     const access = await getProjectAccess(pool, projectId, userId)
-    const groupMembership = await getGroupMembership(pool, groupId, userId)
-    if (!groupMembership || (access?.group_id !== groupId && !['owner', 'admin'].includes(groupMembership.role))) {
+    if (!access) {
       response.status(403).json({
         error: 'forbidden',
         message: 'Bạn không có quyền xem project.',
@@ -1695,6 +1849,7 @@ export function createGroupRouter(
       status: 'active' | 'completed'
       completed_at: string | null
       role: ProjectRole
+      is_project_manager: boolean
       task_total: number
       task_completed: number
       progress: number | null
@@ -1702,6 +1857,7 @@ export function createGroupRouter(
       `SELECT p.id, p.group_id, p.name, p.description, p.created_by_user_id,
          p.created_at, p.updated_at, p.archived_at, p.start_date, p.due_at,
          p.status, p.completed_at, COALESCE(pm.role, 'admin') AS role,
+         COALESCE(p.project_manager_user_id = $2, false) AS is_project_manager,
          counts.task_total, counts.task_completed,
          CASE WHEN counts.task_total = 0 THEN NULL
            ELSE round(counts.task_completed::numeric * 100 / counts.task_total)::integer
@@ -1778,21 +1934,14 @@ export function createGroupRouter(
     }
     const access = await getProjectAccess(pool, projectId, userId)
     const groupMembership = await getGroupMembership(pool, groupId, userId)
-    if (
-      access?.group_id !== groupId &&
-      (!groupMembership || !['owner', 'admin'].includes(groupMembership.role))
-    ) {
+    if (!access && (!groupMembership || !['owner', 'admin'].includes(groupMembership.role))) {
       response.status(403).json({
         error: 'forbidden',
         message: 'Bạn không có quyền cập nhật project.',
       })
       return
     }
-    if (
-      access?.group_id === groupId &&
-      access.role !== 'admin' &&
-      (!groupMembership || !['owner', 'admin'].includes(groupMembership.role))
-    ) {
+    if (access && access.role !== 'admin' && (!groupMembership || !['owner', 'admin'].includes(groupMembership.role))) {
       response.status(403).json({
         error: 'forbidden',
         message: 'Bạn không có quyền cập nhật project.',
@@ -1952,21 +2101,14 @@ export function createGroupRouter(
     }
     const access = await getProjectAccess(pool, projectId, userId)
     const groupMembership = await getGroupMembership(pool, groupId, userId)
-    if (
-      access?.group_id !== groupId &&
-      (!groupMembership || !['owner', 'admin'].includes(groupMembership.role))
-    ) {
+    if (!access && (!groupMembership || !['owner', 'admin'].includes(groupMembership.role))) {
       response.status(403).json({
         error: 'forbidden',
         message: 'Bạn không có quyền lưu trữ project.',
       })
       return
     }
-    if (
-      access?.group_id === groupId &&
-      access.role !== 'admin' &&
-      (!groupMembership || !['owner', 'admin'].includes(groupMembership.role))
-    ) {
+    if (access && access.role !== 'admin' && (!groupMembership || !['owner', 'admin'].includes(groupMembership.role))) {
       response.status(403).json({
         error: 'forbidden',
         message: 'Bạn không có quyền lưu trữ project.',
@@ -2086,10 +2228,7 @@ export function createGroupRouter(
 
     const access = await getProjectAccess(pool, projectId, userId)
     const groupMembership = await getGroupMembership(pool, groupId, userId)
-    if (
-      access?.group_id !== groupId &&
-      (!groupMembership || !['owner', 'admin'].includes(groupMembership.role))
-    ) {
+    if (!access && (!groupMembership || !['owner', 'admin'].includes(groupMembership.role))) {
       response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền xem thành viên project.' })
       return
     }
@@ -2210,16 +2349,118 @@ export function createGroupRouter(
       response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền quản lý thành viên project.' })
       return
     }
-    const result = await pool.query(
-      `UPDATE project_memberships
-       SET left_at = now()
-       WHERE group_id = $1 AND project_id = $2 AND user_id = $3 AND left_at IS NULL
-       RETURNING user_id`,
-      [groupId, projectId, memberUserId],
+    const leaderProjectTeam = await pool.query<{ team_id: string }>(
+      `SELECT pt.team_id
+       FROM project_teams pt
+       JOIN project_team_members ptm
+         ON ptm.project_id = pt.project_id
+        AND ptm.team_id = pt.team_id
+        AND ptm.user_id = pt.project_team_leader_user_id
+       WHERE pt.project_id = $1
+         AND pt.project_team_leader_user_id = $2
+         AND pt.left_at IS NULL
+         AND ptm.left_at IS NULL
+       LIMIT 1`,
+      [projectId, memberUserId],
     )
-    if (!result.rows[0]) {
-      response.status(404).json({ error: 'project_member_not_found', message: 'Thành viên project không tồn tại.' })
+    if (!leaderProjectTeam.rows[0]) {
+      const result = await pool.query(
+        `UPDATE project_memberships
+         SET left_at = now()
+         WHERE group_id = $1 AND project_id = $2 AND user_id = $3 AND left_at IS NULL
+         RETURNING user_id`,
+        [groupId, projectId, memberUserId],
+      )
+      if (!result.rows[0]) {
+        response.status(404).json({ error: 'project_member_not_found', message: 'Thành viên project không tồn tại.' })
+        return
+      }
+      response.status(204).end()
       return
+    }
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const leader = await client.query<{ team_id: string }>(
+        `SELECT pt.team_id
+         FROM project_teams pt
+         JOIN project_team_members ptm
+           ON ptm.project_id = pt.project_id
+          AND ptm.team_id = pt.team_id
+          AND ptm.user_id = pt.project_team_leader_user_id
+         WHERE pt.project_id = $1
+           AND pt.project_team_leader_user_id = $2
+           AND pt.left_at IS NULL
+           AND ptm.left_at IS NULL
+         LIMIT 1
+         FOR UPDATE`,
+        [projectId, memberUserId],
+      )
+      if (leader.rows[0]) {
+        const replacementUserId = isRecord(request.body) && typeof request.body.replacementUserId === 'string'
+          ? request.body.replacementUserId
+          : ''
+        if (!uuidPattern.test(replacementUserId) || replacementUserId === memberUserId) {
+          await client.query('ROLLBACK')
+          response.status(409).json({
+            error: 'replacement_required',
+            message: 'Phải chỉ định Project Team Member thay thế trước khi rời Project.',
+          })
+          return
+        }
+        const replacement = await client.query<{ user_id: string }>(
+          `SELECT ptm.user_id
+           FROM project_team_members ptm
+           JOIN project_access_memberships pam
+             ON pam.project_id = ptm.project_id
+            AND pam.user_id = ptm.user_id
+            AND pam.left_at IS NULL
+           JOIN group_memberships gm
+             ON gm.group_id = ptm.team_id
+            AND gm.user_id = ptm.user_id
+            AND gm.left_at IS NULL
+           WHERE ptm.project_id = $1
+             AND ptm.team_id = $2
+             AND ptm.user_id = $3
+             AND ptm.left_at IS NULL
+           FOR UPDATE`,
+          [projectId, leader.rows[0].team_id, replacementUserId],
+        )
+        if (!replacement.rows[0]) {
+          await client.query('ROLLBACK')
+          response.status(400).json({
+            error: 'invalid_replacement',
+            message: 'Người thay thế phải là Project Team Member đang hoạt động.',
+          })
+          return
+        }
+        await client.query(
+          `UPDATE project_teams
+           SET project_team_leader_user_id = $3,
+               updated_at = now()
+           WHERE project_id = $1 AND team_id = $2
+             AND left_at IS NULL`,
+          [projectId, leader.rows[0].team_id, replacementUserId],
+        )
+      }
+      const result = await client.query(
+        `UPDATE project_memberships
+         SET left_at = now()
+         WHERE group_id = $1 AND project_id = $2 AND user_id = $3 AND left_at IS NULL
+         RETURNING user_id`,
+        [groupId, projectId, memberUserId],
+      )
+      if (!result.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(404).json({ error: 'project_member_not_found', message: 'Thành viên project không tồn tại.' })
+        return
+      }
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
     }
     response.status(204).end()
   }))
@@ -2242,8 +2483,9 @@ export function createGroupRouter(
       })
       return
     }
+    const projectId = getSingleQueryValue(request.query.projectId)
     const membership = await getGroupMembership(pool, groupId, userId)
-    if (!membership) {
+    if (!membership && !projectId) {
       response.status(403).json({
         error: 'forbidden',
         message: 'Bạn không thuộc nhóm này.',
@@ -2251,7 +2493,6 @@ export function createGroupRouter(
       return
     }
 
-    const projectId = getSingleQueryValue(request.query.projectId)
     const archivedValue = getSingleQueryValue(request.query.archived)
     if (
       (request.query.archived !== undefined && archivedValue === undefined) ||
@@ -2276,7 +2517,8 @@ export function createGroupRouter(
       const projectAccess = await getProjectAccess(pool, projectId, userId)
       if (
         !projectScope.rows[0] ||
-        (projectAccess?.group_id !== groupId && !['owner', 'admin'].includes(membership.role))
+        (projectAccess?.group_id !== groupId &&
+          (!membership || !['owner', 'admin'].includes(membership.role)))
       ) {
         response.status(403).json({
           error: 'forbidden',
@@ -2308,6 +2550,8 @@ export function createGroupRouter(
         display_name: string
         status: AssignmentStatus
         assigned_at: string | null
+        team_id: string | null
+        assignment_kind: 'direct' | 'team'
       }>
     }>(
       `SELECT t.id, t.title, t.description, t.status, t.priority, t.start_date,
@@ -2322,7 +2566,9 @@ export function createGroupRouter(
              'email', u.email,
              'display_name', u.display_name,
              'status', ta.status,
-             'assigned_at', ta.assigned_at
+             'assigned_at', ta.assigned_at,
+             'team_id', ta.team_id,
+             'assignment_kind', ta.assignment_kind
            ) ORDER BY u.display_name)
            FROM task_assignees ta
            JOIN users u ON u.id = ta.user_id
@@ -2390,9 +2636,75 @@ export function createGroupRouter(
       projectId,
       parentTaskId,
       assigneeUserIds,
+      assignmentKind,
+      teamId,
     } = request.body
+    const submittedAssignmentKind = (
+      assignmentKind ??
+      (projectId
+        ? assigneeUserIds?.length
+          ? 'direct'
+          : 'none'
+        : 'legacy')
+    ) as 'legacy' | 'direct' | 'team' | 'none'
+    const requestedAssignmentKind =
+      projectId && submittedAssignmentKind === 'legacy'
+        ? assigneeUserIds?.length
+          ? 'direct'
+          : 'none'
+        : submittedAssignmentKind
+    if (requestedAssignmentKind === 'none' && (!projectId || teamId || (assigneeUserIds?.length ?? 0) > 0)) {
+      response.status(400).json({
+        error: 'invalid_assignment',
+        message: 'Task chung của Project không được kèm người nhận hoặc Team.',
+      })
+      return
+    }
+    if (requestedAssignmentKind === 'team' && (!teamId || !projectId)) {
+      response.status(400).json({
+        error: 'invalid_team_assignment',
+        message: 'Team assignment phải thuộc Project và có teamId.',
+      })
+      return
+    }
+    if (requestedAssignmentKind === 'direct' && !projectId) {
+      response.status(400).json({
+        error: 'invalid_direct_assignment',
+        message: 'Direct assignment chỉ áp dụng cho Task thuộc Project.',
+      })
+      return
+    }
+    if (requestedAssignmentKind === 'direct' && (assigneeUserIds?.length ?? 0) === 0) {
+      response.status(400).json({
+        error: 'assignee_required',
+        message: 'Chọn ít nhất một Project Member độc lập hoặc tạo Task chung của Project.',
+      })
+      return
+    }
+    if (requestedAssignmentKind === 'team' && (assigneeUserIds?.length ?? 0) > 0) {
+      response.status(400).json({
+        error: 'invalid_team_assignment',
+        message: 'Khi giao cho Team, không thể đồng thời chọn thành viên.',
+      })
+      return
+    }
+    if (requestedAssignmentKind === 'direct' && teamId) {
+      response.status(400).json({
+        error: 'invalid_direct_assignment',
+        message: 'Direct assignment không được có teamId.',
+      })
+      return
+    }
+    if (requestedAssignmentKind === 'team' && !projectId) {
+      response.status(400).json({
+        error: 'invalid_team_assignment',
+        message: 'Team assignment chỉ áp dụng cho Task thuộc Project.',
+      })
+      return
+    }
     const uniqueAssignees = [...new Set(assigneeUserIds ?? [])]
     let projectRole: ProjectRole | null = null
+    let isProjectManager = false
     if (projectId) {
       const projectScope = await pool.query<{ id: string }>(
         `SELECT id FROM projects
@@ -2406,8 +2718,10 @@ export function createGroupRouter(
         })
         return
       }
-      const projectAccess = await getProjectAccess(pool, projectId, userId)
-      projectRole = projectAccess?.group_id === groupId ? projectAccess.role : null
+      const projectAccess = await resolveProjectAccess(pool, projectId, userId)
+      projectRole = projectAccess?.groupId === groupId ? projectAccess.role : null
+      isProjectManager =
+        projectAccess?.groupId === groupId && projectAccess.isProjectManager
     }
     if (parentTaskId) {
       if (!projectId) {
@@ -2438,27 +2752,46 @@ export function createGroupRouter(
       })
       return
     }
+    if (requestedAssignmentKind === 'team' && !isProjectManager) {
+      response.status(403).json({
+        error: 'project_manager_required',
+        message: 'Chỉ Project Manager mới được giao Task cho Team.',
+      })
+      return
+    }
 
     for (const assigneeUserId of uniqueAssignees) {
-      if (!(await getGroupMembership(pool, groupId, assigneeUserId))) {
-        response.status(400).json({
-          error: 'invalid_assignee',
-          message: 'Tất cả người được giao phải là thành viên đang hoạt động của nhóm.',
-        })
-        return
-      }
-      if (projectId) {
-        const projectMember = await pool.query(
-          `SELECT 1 FROM project_memberships
-           WHERE group_id = $1 AND project_id = $2 AND user_id = $3 AND left_at IS NULL`,
-          [groupId, projectId, assigneeUserId],
-        )
-        if (!projectMember.rows[0]) {
+      if (requestedAssignmentKind === 'direct') {
+        if (!projectId) {
           response.status(400).json({
-            error: 'invalid_assignee',
-            message: 'Người được giao công việc thuộc project phải có quyền truy cập project.',
+            error: 'invalid_direct_assignment',
+            message: 'Direct assignment chỉ áp dụng cho Task thuộc Project.',
           })
           return
+        }
+        if (!(await isIndependentProjectMember(pool, projectId, assigneeUserId))) {
+          response.status(400).json({
+            error: 'invalid_assignee',
+            message: 'Direct assignee phải là Project Member độc lập, không thuộc Project Team đang hoạt động.',
+          })
+          return
+        }
+      } else {
+        if (!(await getGroupMembership(pool, groupId, assigneeUserId))) {
+          response.status(400).json({
+            error: 'invalid_assignee',
+            message: 'Tất cả người được giao phải là thành viên đang hoạt động của nhóm.',
+          })
+          return
+        }
+        if (projectId) {
+          if (!(await resolveProjectAccess(pool, projectId, assigneeUserId))) {
+            response.status(400).json({
+              error: 'invalid_assignee',
+              message: 'Người được giao công việc thuộc project phải có quyền truy cập project.',
+            })
+            return
+          }
         }
       }
     }
@@ -2498,13 +2831,34 @@ export function createGroupRouter(
         throw new Error('Task insert did not return a task.')
       }
 
+      let eligibleTeam: { team_id: string; project_team_leader_user_id: string } | null = null
+      if (requestedAssignmentKind === 'team') {
+        eligibleTeam = await lockEligibleProjectTeam(client, projectId!, teamId!)
+        if (!eligibleTeam) {
+          await client.query('ROLLBACK')
+          response.status(422).json({
+            error: 'team_not_in_project',
+            message: 'Team chưa được chấp nhận vào Project hoặc không có Project Team Leader đang hoạt động.',
+          })
+          return
+        }
+      }
+
       for (const assigneeUserId of uniqueAssignees) {
         await client.query(
           `INSERT INTO task_assignees (
-             task_id, group_id, user_id, assigned_by_user_id, assigned_at, status
+             task_id, group_id, user_id, assigned_by_user_id, assigned_at, status,
+             team_id, assignment_kind
            )
-           VALUES ($1, $2, $3, $4, now(), 'assigned')`,
-          [task.id, groupId, assigneeUserId, userId],
+           VALUES ($1, $2, $3, $4, now(), 'assigned', $5, $6)`,
+          [
+            task.id,
+            groupId,
+            assigneeUserId,
+            userId,
+            null,
+            requestedAssignmentKind,
+          ],
         )
       }
       await client.query(
@@ -2515,6 +2869,7 @@ export function createGroupRouter(
         [groupId, userId, task.id, JSON.stringify({ title: task.title, projectId: projectId ?? null })],
       )
       let createdNotifications: NotificationEvent[] = []
+      let createdTeamAssignment: TeamTaskAssignmentRecord | null = null
       if (uniqueAssignees.length > 0) {
         const notificationResult = await client.query<NotificationEvent>(
           `INSERT INTO notifications (
@@ -2532,14 +2887,30 @@ export function createGroupRouter(
            RETURNING id, recipient_user_id, group_id, type, target_type, target_id, payload, created_at`,
           [task.id, groupId, task.title, uniqueAssignees, userId],
         )
-        createdNotifications = notificationResult.rows
+        createdNotifications.push(...notificationResult.rows)
+      }
+      if (eligibleTeam) {
+        const teamAssignment = await createTeamTaskAssignment(client, {
+          taskId: task.id,
+          projectId: projectId!,
+          teamId: eligibleTeam.team_id,
+          teamLeaderUserId: eligibleTeam.project_team_leader_user_id,
+          assignedByUserId: userId,
+        })
+        createdTeamAssignment = teamAssignment.assignment
+        if (teamAssignment.notification) {
+          createdNotifications.push(teamAssignment.notification)
+        }
       }
       await client.query('COMMIT')
       for (const notification of createdNotifications) {
         notificationHub.publishNotification(notification)
       }
 
-      response.status(201).json({ task })
+      response.status(201).json({
+        task,
+        ...(createdTeamAssignment ? { assignment: createdTeamAssignment } : {}),
+      })
     } catch (error) {
       await client.query('ROLLBACK')
       throw error
@@ -2910,21 +3281,66 @@ export function createGroupRouter(
     }
 
     const targetIds = [...new Set(request.body.assigneeUserIds as string[])]
+    const submittedAssignmentKind = (
+      'assignmentKind' in request.body
+        ? request.body.assignmentKind
+        : task.project_id ? 'direct' : 'legacy'
+    ) as 'legacy' | 'direct' | 'team'
+    const assignmentKind =
+      task.project_id && submittedAssignmentKind === 'legacy'
+        ? 'direct'
+        : submittedAssignmentKind
+    const teamId =
+      'teamId' in request.body &&
+      typeof request.body.teamId === 'string'
+        ? request.body.teamId
+        : null
+    if (!['legacy', 'direct', 'team'].includes(String(assignmentKind))) {
+      response.status(400).json({
+        error: 'invalid_assignees',
+        message: 'Loại phân công không hợp lệ.',
+      })
+      return
+    }
+    if (assignmentKind === 'team' && (!teamId || !task.project_id)) {
+      response.status(400).json({
+        error: 'invalid_team_assignment',
+        message: 'Team assignment phải thuộc Project và có teamId.',
+      })
+      return
+    }
+    if (assignmentKind === 'team') {
+      response.status(409).json({
+        error: 'team_assignment_required',
+        message: 'Hãy sử dụng Team Assignment để Project Team Leader phân công thành viên.',
+      })
+      return
+    }
+    if (assignmentKind === 'direct' && teamId) {
+      response.status(400).json({
+        error: 'invalid_direct_assignment',
+        message: 'Direct assignment không được có teamId.',
+      })
+      return
+    }
     for (const targetId of targetIds) {
-      if (!(await getGroupMembership(pool, groupId, targetId))) {
-        response.status(400).json({
-          error: 'invalid_assignee',
-          message: 'Người được giao phải là thành viên đang hoạt động của nhóm.',
-        })
-        return
-      }
-      if (task.project_id) {
-        const projectMember = await pool.query(
-          `SELECT 1 FROM project_memberships
-           WHERE group_id = $1 AND project_id = $2 AND user_id = $3 AND left_at IS NULL`,
-          [groupId, task.project_id, targetId],
-        )
-        if (!projectMember.rows[0]) {
+      if (assignmentKind === 'direct') {
+        if (!task.project_id || !(await isIndependentProjectMember(pool, task.project_id, targetId))) {
+          response.status(400).json({
+            error: 'invalid_assignee',
+            message: 'Direct assignee phải là Project Member độc lập, không thuộc Project Team đang hoạt động.',
+          })
+          return
+        }
+      } else {
+        if (!(await getGroupMembership(pool, groupId, targetId))) {
+          response.status(400).json({
+            error: 'invalid_assignee',
+            message: 'Người được giao phải là thành viên đang hoạt động của nhóm.',
+          })
+          return
+        }
+        if (task.project_id && !(await resolveProjectAccess(pool, task.project_id, targetId))) {
           response.status(400).json({
             error: 'invalid_assignee',
             message: 'Người được giao thuộc project phải có quyền truy cập project.',
@@ -2939,7 +3355,9 @@ export function createGroupRouter(
       await client.query('BEGIN')
       const activeResult = await client.query<{ user_id: string }>(
         `SELECT user_id FROM task_assignees
-         WHERE task_id = $1 AND unassigned_at IS NULL`,
+         WHERE task_id = $1
+           AND assignment_kind <> 'team'
+           AND unassigned_at IS NULL`,
         [taskId],
       )
       const newlyAssignedIds = targetIds.filter(
@@ -2959,10 +3377,18 @@ export function createGroupRouter(
         if (newlyAssignedIds.includes(targetId)) {
           await client.query(
             `INSERT INTO task_assignees (
-               task_id, group_id, user_id, assigned_by_user_id, assigned_at, status
+               task_id, group_id, user_id, assigned_by_user_id, assigned_at, status,
+               team_id, assignment_kind
              )
-             VALUES ($1, $2, $3, $4, now(), 'assigned')`,
-            [taskId, groupId, targetId, userId],
+             VALUES ($1, $2, $3, $4, now(), 'assigned', $5, $6)`,
+            [
+              taskId,
+              groupId,
+              targetId,
+              userId,
+              null,
+              assignmentKind,
+            ],
           )
         }
       }
@@ -3169,6 +3595,1451 @@ export function createGroupRouter(
     response.status(204).end()
   }))
 
+  router.get('/:groupId/projects/:projectId/team-invitations', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const groupId = getPathParam(request.params.groupId)
+    const projectId = getPathParam(request.params.projectId)
+    if (!userId || !groupId || !projectId ||
+      !uuidPattern.test(groupId) || !uuidPattern.test(projectId)) {
+      response.status(400).json({ error: 'invalid_project', message: 'Project không hợp lệ.' })
+      return
+    }
+    const projectAccess = await resolveProjectAccess(pool, projectId, userId)
+    if (!projectAccess || projectAccess.groupId !== groupId) {
+      response.status(404).json({ error: 'project_not_found', message: 'Project không tồn tại trong Team này.' })
+      return
+    }
+    if (!projectAccess.isProjectManager) {
+      response.status(403).json({ error: 'forbidden', message: 'Chỉ Project Manager mới có thể xem lời mời Team.' })
+      return
+    }
+    const result = await pool.query(
+      `SELECT pti.id, pti.project_id, pti.team_id, pti.status,
+         pti.expires_at, pti.created_at, g.name AS team_name
+       FROM project_team_invitations pti
+       JOIN groups g ON g.id = pti.team_id
+       WHERE pti.project_id = $1
+       ORDER BY pti.created_at DESC`,
+      [projectId],
+    )
+    response.json({ invitations: result.rows })
+  }))
+
+  router.post('/:groupId/projects/:projectId/team-invitations', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const groupId = getPathParam(request.params.groupId)
+    const projectId = getPathParam(request.params.projectId)
+    if (!userId || !groupId || !projectId ||
+      !uuidPattern.test(groupId) || !uuidPattern.test(projectId)) {
+      response.status(400).json({ error: 'invalid_team_invitation', message: 'Project hoặc Team không hợp lệ.' })
+      return
+    }
+    const teamId = isRecord(request.body) && typeof request.body.teamId === 'string'
+      ? request.body.teamId
+      : ''
+    if (!uuidPattern.test(teamId)) {
+      response.status(400).json({ error: 'invalid_team_id', message: 'Team không hợp lệ.' })
+      return
+    }
+    const projectAccess = await resolveProjectAccess(pool, projectId, userId)
+    if (!projectAccess?.isProjectManager) {
+      response.status(403).json({ error: 'forbidden', message: 'Chỉ Project Manager mới có thể mời Team.' })
+      return
+    }
+    const projectScope = await pool.query<{ id: string }>(
+      `SELECT id FROM projects
+       WHERE id = $1 AND archived_at IS NULL
+       LIMIT 1`,
+      [projectId],
+    )
+    if (!projectScope.rows[0]) {
+      response.status(404).json({ error: 'project_not_found', message: 'Project không tồn tại.' })
+      return
+    }
+    const team = await pool.query<{ id: string }>(
+      `SELECT id FROM groups
+       WHERE id = $1 AND archived_at IS NULL
+       LIMIT 1`,
+      [teamId],
+    )
+    if (!team.rows[0]) {
+      response.status(404).json({ error: 'team_not_found', message: 'Team không tồn tại hoặc đã kết thúc.' })
+      return
+    }
+
+    const client = await pool.connect()
+    let notification: NotificationEvent | null = null
+    let invitation: {
+      id: string
+      project_id: string
+      team_id: string
+      status: string
+      expires_at: string
+      created_at: string
+    } | null = null
+    try {
+      await client.query('BEGIN')
+      const pending = await client.query<{ id: string }>(
+        `SELECT id FROM project_team_invitations
+         WHERE project_id = $1 AND team_id = $2 AND status = 'PENDING'
+         FOR UPDATE`,
+        [projectId, teamId],
+      )
+      if (pending.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(409).json({ error: 'team_invitation_pending', message: 'Team đã có lời mời đang chờ.' })
+        return
+      }
+      const participating = await client.query<{ project_id: string }>(
+        `SELECT project_id FROM project_teams
+         WHERE project_id = $1 AND team_id = $2 AND left_at IS NULL
+         FOR UPDATE`,
+        [projectId, teamId],
+      )
+      if (participating.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(409).json({ error: 'team_already_in_project', message: 'Team đã tham gia Project.' })
+        return
+      }
+      const projectTeamInvitation = await client.query<{
+        id: string
+        project_id: string
+        team_id: string
+        status: string
+        expires_at: string
+        created_at: string
+      }>(
+        `INSERT INTO project_team_invitations (
+           project_id, team_id, invited_by_user_id,
+           status, expires_at
+         )
+         VALUES ($1, $2, $3, 'PENDING', now() + interval '7 days')
+         RETURNING id, project_id, team_id, status, expires_at, created_at`,
+        [projectId, teamId, userId],
+      )
+      invitation = projectTeamInvitation.rows[0]
+      if (!invitation) throw new Error('Team invitation insert did not return a row.')
+      const teamOwners = await client.query<{ user_id: string }>(
+        `SELECT user_id
+         FROM group_memberships
+         WHERE group_id = $1::uuid
+           AND role = 'owner'
+           AND left_at IS NULL`,
+        [teamId],
+      )
+      for (const owner of teamOwners.rows) {
+        const notificationResult = await client.query<NotificationEvent>(
+          `INSERT INTO notifications (
+             recipient_user_id, group_id, type, target_type, target_id, payload
+           )
+           VALUES ($1::uuid, $2::uuid, 'PROJECT_TEAM_INVITATION',
+             'project_team_invitation', $3::uuid,
+             jsonb_build_object(
+               'title', 'Lời mời Team tham gia Project',
+               'message', 'Team của bạn được mời tham gia một Project.'
+             ))
+           RETURNING id, recipient_user_id, group_id, type, target_type,
+             target_id, payload, created_at`,
+          [owner.user_id, teamId, invitation.id],
+        )
+        notification ??= notificationResult.rows[0] ?? null
+      }
+      await client.query(
+        `INSERT INTO activity_logs (
+           group_id, actor_user_id, event_type, target_type, target_id, metadata
+         )
+         VALUES ($1::uuid, $2::uuid, 'project_team_invitation_created',
+           'project_team_invitation', $3::uuid,
+           jsonb_build_object('project_id', $4::text, 'team_id', $1::text))`,
+        [teamId, userId, invitation.id, projectId],
+      )
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+    if (notification) notificationHub.publishNotification(notification)
+    response.status(201).json({ invitation })
+  }))
+
+  router.get('/:groupId/project-team-invitations', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const teamId = getPathParam(request.params.groupId)
+    if (!userId || !teamId || !uuidPattern.test(teamId)) {
+      response.status(400).json({ error: 'invalid_team', message: 'Team không hợp lệ.' })
+      return
+    }
+    const membership = await getGroupMembership(pool, teamId, userId)
+    if (!membership) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không thuộc Team này.' })
+      return
+    }
+    const status = getSingleQueryValue(request.query.status)
+    if (status && !['PENDING', 'ACCEPTED', 'REJECTED', 'CANCELLED'].includes(status)) {
+      response.status(400).json({ error: 'invalid_status', message: 'Trạng thái lời mời không hợp lệ.' })
+      return
+    }
+    const result = await pool.query(
+      `SELECT pti.id, pti.project_id, pti.team_id, pti.status,
+         pti.invited_by_user_id, pti.responded_by_user_id,
+         pti.cancelled_by_user_id, pti.expires_at, pti.responded_at,
+         pti.cancelled_at, pti.created_at, pti.updated_at,
+         p.name AS project_name
+       FROM project_team_invitations pti
+       JOIN projects p ON p.id = pti.project_id
+       WHERE pti.team_id = $1
+         AND ($2::text IS NULL OR pti.status = $2::text)
+       ORDER BY pti.created_at DESC`,
+      [teamId, status ?? null],
+    )
+    response.json({ invitations: result.rows })
+  }))
+
+  router.get('/:groupId/projects/:projectId/team-invitations/:invitationId', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const teamId = getPathParam(request.params.groupId)
+    const projectId = getPathParam(request.params.projectId)
+    const invitationId = getPathParam(request.params.invitationId)
+    if (!userId || !teamId || !projectId || !invitationId ||
+      !uuidPattern.test(teamId) || !uuidPattern.test(projectId) || !uuidPattern.test(invitationId)) {
+      response.status(400).json({ error: 'invalid_team_invitation', message: 'Lời mời không hợp lệ.' })
+      return
+    }
+    const teamMembership = await getGroupMembership(pool, teamId, userId)
+    const projectAccess = await resolveProjectAccess(pool, projectId, userId)
+    if (!teamMembership && !projectAccess) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền xem lời mời này.' })
+      return
+    }
+    const result = await pool.query(
+      `SELECT id, project_id, team_id, invited_by_user_id,
+         responded_by_user_id, cancelled_by_user_id, status,
+         expires_at, responded_at, cancelled_at, created_at, updated_at
+       FROM project_team_invitations
+       WHERE id = $1 AND project_id = $2 AND team_id = $3
+       LIMIT 1`,
+      [invitationId, projectId, teamId],
+    )
+    if (!result.rows[0]) {
+      response.status(404).json({ error: 'invitation_not_found', message: 'Không tìm thấy lời mời.' })
+      return
+    }
+    response.json({ invitation: result.rows[0] })
+  }))
+
+  router.post('/:groupId/projects/:projectId/team-invitations/:invitationId/accept', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const teamId = getPathParam(request.params.groupId)
+    const projectId = getPathParam(request.params.projectId)
+    const invitationId = getPathParam(request.params.invitationId)
+    if (!userId || !teamId || !projectId || !invitationId ||
+      !uuidPattern.test(teamId) || !uuidPattern.test(projectId) || !uuidPattern.test(invitationId)) {
+      response.status(400).json({ error: 'invalid_team_invitation', message: 'Lời mời không hợp lệ.' })
+      return
+    }
+    if (!(await requireTeamLeader(pool, teamId, userId))) {
+      response.status(403).json({ error: 'team_leader_required', message: 'Chỉ Team Leader mới có thể chấp nhận lời mời.' })
+      return
+    }
+    const memberUserIds = isRecord(request.body) && Array.isArray(request.body.memberUserIds)
+      ? Array.from(new Set(request.body.memberUserIds.filter((id): id is string =>
+        typeof id === 'string' && uuidPattern.test(id))))
+      : []
+    if (!memberUserIds.includes(userId)) {
+      memberUserIds.push(userId)
+    }
+    const client = await pool.connect()
+    let notification: NotificationEvent | null = null
+    try {
+      await client.query('BEGIN')
+      const invitation = await client.query<{
+        id: string
+        status: string
+        expires_at: string
+        invited_by_user_id: string
+      }>(
+        `SELECT id, status, expires_at, invited_by_user_id
+         FROM project_team_invitations
+         WHERE id = $1::uuid AND project_id = $2::uuid AND team_id = $3::uuid
+         FOR UPDATE`,
+        [invitationId, projectId, teamId],
+      )
+      if (!invitation.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(404).json({ error: 'invitation_not_found', message: 'Không tìm thấy lời mời.' })
+        return
+      }
+      const current = invitation.rows[0]
+      if (current.status !== 'PENDING') {
+        await client.query('ROLLBACK')
+        response.status(409).json({ error: 'invitation_not_pending', message: 'Lời mời không còn ở trạng thái PENDING.' })
+        return
+      }
+      if (new Date(current.expires_at).getTime() <= Date.now()) {
+        await client.query('ROLLBACK')
+        response.status(410).json({ error: 'invitation_expired', message: 'Lời mời đã hết hạn.' })
+        return
+      }
+      const teamMembers = await client.query<{ user_id: string }>(
+        `SELECT gm.user_id
+         FROM group_memberships gm
+         WHERE gm.group_id = $1::uuid
+           AND gm.user_id = ANY($2::uuid[])
+           AND gm.left_at IS NULL
+         FOR SHARE`,
+        [teamId, memberUserIds],
+      )
+      if (teamMembers.rows.length !== memberUserIds.length) {
+        await client.query('ROLLBACK')
+        response.status(400).json({
+          error: 'invalid_team_members',
+          message: 'Chỉ có thể chọn thành viên đang hoạt động của Team.',
+        })
+        return
+      }
+      await client.query(
+        `UPDATE project_team_invitations
+         SET status = 'ACCEPTED',
+             responded_by_user_id = $4::uuid,
+             responded_at = now(),
+             updated_at = now()
+         WHERE id = $1::uuid AND project_id = $2::uuid AND team_id = $3::uuid
+           AND status = 'PENDING'
+         RETURNING id`,
+        [invitationId, projectId, teamId, userId],
+      )
+      await client.query(
+        `INSERT INTO project_access_memberships (project_id, user_id, role, joined_at, left_at)
+         SELECT $1::uuid, member_user_id, 'member', now(), NULL
+         FROM unnest($2::uuid[]) AS members(member_user_id)
+         ON CONFLICT (project_id, user_id) DO UPDATE
+           SET role = CASE
+                 WHEN project_access_memberships.role = 'admin' THEN 'admin'
+                 ELSE 'member'
+               END,
+               joined_at = CASE
+                 WHEN project_access_memberships.left_at IS NULL THEN project_access_memberships.joined_at
+                 ELSE now()
+               END,
+               left_at = NULL`,
+        [projectId, memberUserIds],
+      )
+      await client.query(
+        `INSERT INTO project_team_members (project_id, team_id, user_id, joined_at)
+         SELECT $1::uuid, $2::uuid, member_user_id, now()
+         FROM unnest($3::uuid[]) AS members(member_user_id)`,
+        [projectId, teamId, memberUserIds],
+      )
+      await client.query(
+        `UPDATE project_teams
+         SET project_team_leader_user_id = $3::uuid, updated_at = now()
+         WHERE project_id = $1::uuid AND team_id = $2::uuid AND left_at IS NULL`,
+        [projectId, teamId, userId],
+      )
+      await client.query(
+        `INSERT INTO activity_logs (
+           group_id, actor_user_id, event_type, target_type, target_id, metadata
+         )
+           VALUES ($1::uuid, $2::uuid, 'project_team_invitation_accepted',
+             'project_team_invitation', $3::uuid,
+           jsonb_build_object('project_id', $4::text, 'team_id', $1::text))`,
+        [teamId, userId, invitationId, projectId],
+      )
+      const notificationResult = await client.query<NotificationEvent>(
+        `INSERT INTO notifications (
+           recipient_user_id, group_id, type, target_type, target_id, payload
+         )
+           VALUES ($1::uuid, $2::uuid, 'PROJECT_TEAM_INVITATION_ACCEPTED',
+             'project_team_invitation', $3::uuid,
+           jsonb_build_object(
+             'title', 'Team đã chấp nhận lời mời',
+             'message', 'Team đã tham gia Project.'
+           ))
+         RETURNING id, recipient_user_id, group_id, type, target_type,
+           target_id, payload, created_at`,
+        [current.invited_by_user_id, teamId, invitationId],
+      )
+      notification = notificationResult.rows[0] ?? null
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+    if (notification) notificationHub.publishNotification(notification)
+    response.json({ invitation: { id: invitationId, status: 'ACCEPTED' } })
+  }))
+
+  router.post('/:groupId/projects/:projectId/team-invitations/:invitationId/reject', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const teamId = getPathParam(request.params.groupId)
+    const projectId = getPathParam(request.params.projectId)
+    const invitationId = getPathParam(request.params.invitationId)
+    if (!userId || !teamId || !projectId || !invitationId) {
+      response.status(400).json({ error: 'invalid_team_invitation', message: 'Lời mời không hợp lệ.' })
+      return
+    }
+    if (!(await requireTeamLeader(pool, teamId, userId))) {
+      response.status(403).json({ error: 'team_leader_required', message: 'Chỉ Team Leader mới có thể từ chối lời mời.' })
+      return
+    }
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const current = await client.query<{ id: string; status: string }>(
+        `SELECT id, status
+         FROM project_team_invitations
+         WHERE id = $1::uuid AND project_id = $2::uuid AND team_id = $3::uuid
+         FOR UPDATE`,
+        [invitationId, projectId, teamId],
+      )
+      if (!current.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(404).json({ error: 'invitation_not_found', message: 'Không tìm thấy lời mời.' })
+        return
+      }
+      if (current.rows[0].status !== 'PENDING') {
+        await client.query('ROLLBACK')
+        response.status(409).json({ error: 'invitation_not_pending', message: 'Lời mời không còn ở trạng thái PENDING.' })
+        return
+      }
+      await client.query(
+        `UPDATE project_team_invitations
+         SET status = 'REJECTED',
+             responded_by_user_id = $4::uuid,
+             responded_at = now(),
+             updated_at = now()
+         WHERE id = $1::uuid AND project_id = $2::uuid AND team_id = $3::uuid
+           AND status = 'PENDING'`,
+        [invitationId, projectId, teamId, userId],
+      )
+      await client.query(
+        `INSERT INTO activity_logs (
+           group_id, actor_user_id, event_type, target_type, target_id, metadata
+         )
+         VALUES ($1::uuid, $2::uuid, 'project_team_invitation_rejected',
+           'project_team_invitation', $3::uuid,
+           jsonb_build_object('project_id', $4::text, 'team_id', $1::text))`,
+        [teamId, userId, invitationId, projectId],
+      )
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+    response.json({ invitation: { id: invitationId, status: 'REJECTED' } })
+  }))
+
+  router.post('/:groupId/projects/:projectId/team-invitations/:invitationId/cancel', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const teamId = getPathParam(request.params.groupId)
+    const projectId = getPathParam(request.params.projectId)
+    const invitationId = getPathParam(request.params.invitationId)
+    if (!userId || !teamId || !projectId || !invitationId) {
+      response.status(400).json({ error: 'invalid_team_invitation', message: 'Lời mời không hợp lệ.' })
+      return
+    }
+    const access = await resolveProjectAccess(pool, projectId, userId)
+    if (!access?.isProjectManager) {
+      response.status(403).json({ error: 'forbidden', message: 'Chỉ Project Manager mới có thể hủy lời mời.' })
+      return
+    }
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const current = await client.query<{ id: string; status: string }>(
+        `SELECT id, status
+         FROM project_team_invitations
+         WHERE id = $1 AND project_id = $2 AND team_id = $3
+         FOR UPDATE`,
+        [invitationId, projectId, teamId],
+      )
+      if (!current.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(404).json({ error: 'invitation_not_found', message: 'Không tìm thấy lời mời.' })
+        return
+      }
+      if (current.rows[0].status !== 'PENDING') {
+        await client.query('ROLLBACK')
+        response.status(409).json({ error: 'invitation_not_pending', message: 'Lời mời không còn ở trạng thái PENDING.' })
+        return
+      }
+      await client.query(
+        `UPDATE project_team_invitations
+         SET status = 'CANCELLED',
+             cancelled_by_user_id = $4,
+             cancelled_at = now(),
+             updated_at = now()
+         WHERE id = $1 AND project_id = $2 AND team_id = $3
+           AND status = 'PENDING'`,
+        [invitationId, projectId, teamId, userId],
+      )
+      await client.query(
+        `INSERT INTO activity_logs (
+           group_id, actor_user_id, event_type, target_type, target_id, metadata
+         )
+         VALUES ($1, $2, 'project_team_invitation_cancelled',
+           'project_team_invitation', $3,
+           jsonb_build_object('project_id', $4::text, 'team_id', $1::text))`,
+        [teamId, userId, invitationId, projectId],
+      )
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+    response.json({ invitation: { id: invitationId, status: 'CANCELLED' } })
+  }))
+
+  router.get('/:groupId/projects/:projectId/teams', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const projectId = getPathParam(request.params.projectId)
+    if (!userId || !projectId || !uuidPattern.test(projectId)) {
+      response.status(400).json({ error: 'invalid_project', message: 'Project không hợp lệ.' })
+      return
+    }
+    if (!(await resolveProjectAccess(pool, projectId, userId))) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền truy cập Project.' })
+      return
+    }
+    const result = await pool.query(
+      `SELECT pt.project_id, pt.team_id, pt.responsibility,
+         pt.project_team_leader_user_id, pt.joined_at, pt.left_at,
+         pt.created_at, pt.updated_at, g.name AS team_name
+       FROM project_teams pt
+       JOIN groups g ON g.id = pt.team_id
+       WHERE pt.project_id = $1
+         AND pt.left_at IS NULL
+       ORDER BY pt.joined_at`,
+      [projectId],
+    )
+    response.json({ teams: result.rows })
+  }))
+
+  router.get('/:groupId/projects/:projectId/teams/:teamId', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const projectId = getPathParam(request.params.projectId)
+    const teamId = getPathParam(request.params.teamId)
+    if (!userId || !projectId || !teamId ||
+      !uuidPattern.test(projectId) || !uuidPattern.test(teamId)) {
+      response.status(400).json({ error: 'invalid_project_team', message: 'Project Team không hợp lệ.' })
+      return
+    }
+    if (!(await resolveProjectAccess(pool, projectId, userId))) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền truy cập Project.' })
+      return
+    }
+    const result = await pool.query(
+      `SELECT pt.project_id, pt.team_id, pt.responsibility,
+         pt.project_team_leader_user_id, pt.joined_at, pt.left_at,
+         pt.created_at, pt.updated_at, g.name AS team_name
+       FROM project_teams pt
+       JOIN groups g ON g.id = pt.team_id
+       WHERE pt.project_id = $1 AND pt.team_id = $2
+       LIMIT 1`,
+      [projectId, teamId],
+    )
+    if (!result.rows[0]) {
+      response.status(404).json({ error: 'project_team_not_found', message: 'Project Team không tồn tại.' })
+      return
+    }
+    response.json({ team: result.rows[0] })
+  }))
+
+  router.get('/:groupId/projects/:projectId/teams/:teamId/members', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const projectId = getPathParam(request.params.projectId)
+    const teamId = getPathParam(request.params.teamId)
+    if (!userId || !projectId || !teamId ||
+      !uuidPattern.test(projectId) || !uuidPattern.test(teamId)) {
+      response.status(400).json({ error: 'invalid_project_team', message: 'Project Team không hợp lệ.' })
+      return
+    }
+    if (!(await resolveProjectAccess(pool, projectId, userId))) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền truy cập Project.' })
+      return
+    }
+    const activeOnly = getSingleQueryValue(request.query.active) !== 'false'
+    const result = await pool.query(
+      `SELECT ptm.project_id, ptm.team_id, ptm.user_id,
+         ptm.joined_at, ptm.left_at,
+         u.display_name, u.email
+       FROM project_team_members ptm
+       JOIN users u ON u.id = ptm.user_id
+       WHERE ptm.project_id = $1
+         AND ptm.team_id = $2
+         AND ($3::boolean OR ptm.left_at IS NULL)
+       ORDER BY ptm.joined_at`,
+      [projectId, teamId, activeOnly],
+    )
+    response.json({ members: result.rows })
+  }))
+
+  router.post('/:groupId/projects/:projectId/teams/:teamId/members', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const projectId = getPathParam(request.params.projectId)
+    const teamId = getPathParam(request.params.teamId)
+    const targetUserId = isRecord(request.body) && typeof request.body.userId === 'string'
+      ? request.body.userId
+      : ''
+    if (!userId || !projectId || !teamId || !uuidPattern.test(targetUserId) ||
+      !uuidPattern.test(projectId) || !uuidPattern.test(teamId)) {
+      response.status(400).json({ error: 'invalid_project_team_member', message: 'Thành viên Project Team không hợp lệ.' })
+      return
+    }
+    const projectAccess = await resolveProjectAccess(pool, projectId, userId)
+    const teamLeader = await requireTeamLeader(pool, teamId, userId)
+    const projectTeamLeader = await requireProjectTeamLeader(pool, projectId, teamId, userId)
+    if (!projectAccess?.isProjectManager && !teamLeader && !projectTeamLeader) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền chọn thành viên Project Team.' })
+      return
+    }
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const projectTeam = await client.query<{ project_id: string }>(
+        `SELECT project_id FROM project_teams
+         WHERE project_id = $1 AND team_id = $2 AND left_at IS NULL
+         FOR UPDATE`,
+        [projectId, teamId],
+      )
+      if (!projectTeam.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(409).json({ error: 'team_not_in_project', message: 'Team chưa tham gia Project.' })
+        return
+      }
+      const teamMembership = await client.query<{ user_id: string }>(
+        `SELECT user_id FROM group_memberships
+         WHERE group_id = $1 AND user_id = $2 AND left_at IS NULL
+         FOR SHARE`,
+        [teamId, targetUserId],
+      )
+      if (!teamMembership.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(400).json({ error: 'invalid_team_member', message: 'Người dùng không phải thành viên Team đang hoạt động.' })
+        return
+      }
+      const projectMembership = await client.query<{ user_id: string }>(
+        `SELECT user_id FROM project_access_memberships
+         WHERE project_id = $1 AND user_id = $2 AND left_at IS NULL
+         FOR SHARE`,
+        [projectId, targetUserId],
+      )
+      if (!projectMembership.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(400).json({ error: 'project_membership_required', message: 'Thành viên phải có Project-wide access hợp lệ.' })
+        return
+      }
+      const duplicate = await client.query<{ user_id: string }>(
+        `SELECT user_id FROM project_team_members
+         WHERE project_id = $1 AND team_id = $2 AND user_id = $3 AND left_at IS NULL
+         FOR UPDATE`,
+        [projectId, teamId, targetUserId],
+      )
+      if (duplicate.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(409).json({ error: 'project_team_member_exists', message: 'Thành viên đã thuộc Project Team.' })
+        return
+      }
+      await client.query(
+        `INSERT INTO project_team_members (
+           project_id, team_id, user_id, joined_at
+         )
+         VALUES ($1, $2, $3, now())`,
+        [projectId, teamId, targetUserId],
+      )
+      await client.query(
+        `INSERT INTO activity_logs (
+           group_id, actor_user_id, event_type, target_type, target_id, metadata
+         )
+         VALUES ($1, $2, 'project_team_member_added',
+           'project_team_member', $3,
+           jsonb_build_object('project_id', $4::text, 'team_id', $1::text, 'user_id', $3::text))`,
+        [teamId, userId, targetUserId, projectId],
+      )
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+    response.status(201).json({
+      member: { projectId, teamId, userId: targetUserId, leftAt: null },
+    })
+  }))
+
+  router.delete('/:groupId/projects/:projectId/teams/:teamId/members/:userId', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const projectId = getPathParam(request.params.projectId)
+    const teamId = getPathParam(request.params.teamId)
+    const targetUserId = getPathParam(request.params.userId)
+    if (!userId || !projectId || !teamId || !targetUserId ||
+      !uuidPattern.test(projectId) || !uuidPattern.test(teamId) || !uuidPattern.test(targetUserId)) {
+      response.status(400).json({ error: 'invalid_project_team_member', message: 'Thành viên không hợp lệ.' })
+      return
+    }
+    const projectAccess = await resolveProjectAccess(pool, projectId, userId)
+    const teamLeader = await requireTeamLeader(pool, teamId, userId)
+    const projectTeamLeader = await requireProjectTeamLeader(pool, projectId, teamId, userId)
+    if (!projectAccess?.isProjectManager && !teamLeader && !projectTeamLeader) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền loại thành viên Project Team.' })
+      return
+    }
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const member = await client.query<{ leader: string | null }>(
+        `SELECT pt.project_team_leader_user_id AS leader
+         FROM project_team_members ptm
+         JOIN project_teams pt
+           ON pt.project_id = ptm.project_id
+          AND pt.team_id = ptm.team_id
+         WHERE ptm.project_id = $1
+           AND ptm.team_id = $2
+           AND ptm.user_id = $3
+           AND ptm.left_at IS NULL
+         FOR UPDATE`,
+        [projectId, teamId, targetUserId],
+      )
+      if (!member.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(404).json({ error: 'project_team_member_not_found', message: 'Thành viên không tồn tại.' })
+        return
+      }
+      if (member.rows[0].leader === targetUserId) {
+        const replacementUserId = isRecord(request.body) && typeof request.body.replacementUserId === 'string'
+          ? request.body.replacementUserId
+          : ''
+        if (!uuidPattern.test(replacementUserId) || replacementUserId === targetUserId) {
+          await client.query('ROLLBACK')
+          response.status(409).json({
+            error: 'replacement_required',
+            message: 'Phải chỉ định Project Team Leader thay thế trước khi loại Leader.',
+          })
+          return
+        }
+        const replacement = await client.query<{ user_id: string }>(
+          `SELECT user_id FROM project_team_members
+           WHERE project_id = $1 AND team_id = $2
+             AND user_id = $3 AND left_at IS NULL
+           FOR UPDATE`,
+          [projectId, teamId, replacementUserId],
+        )
+        if (!replacement.rows[0]) {
+          await client.query('ROLLBACK')
+          response.status(400).json({ error: 'invalid_replacement', message: 'Người thay thế phải là Project Team Member đang hoạt động.' })
+          return
+        }
+        await client.query(
+          `UPDATE project_teams
+           SET project_team_leader_user_id = $3, updated_at = now()
+           WHERE project_id = $1 AND team_id = $2
+             AND left_at IS NULL`,
+          [projectId, teamId, replacementUserId],
+        )
+        await client.query(
+          `UPDATE project_team_members
+           SET left_at = now()
+           WHERE project_id = $1 AND team_id = $2
+             AND user_id = $3 AND left_at IS NULL`,
+          [projectId, teamId, targetUserId],
+        )
+      } else {
+        await client.query(
+          `UPDATE project_team_members
+           SET left_at = now()
+           WHERE project_id = $1 AND team_id = $2
+             AND user_id = $3 AND left_at IS NULL`,
+          [projectId, teamId, targetUserId],
+        )
+      }
+      await client.query(
+        `INSERT INTO activity_logs (
+           group_id, actor_user_id, event_type, target_type, target_id, metadata
+         )
+         VALUES ($1, $2, 'project_team_member_removed',
+           'project_team_member', $3,
+           jsonb_build_object('project_id', $4::text, 'team_id', $1::text, 'user_id', $3::text))`,
+        [teamId, userId, targetUserId, projectId],
+      )
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+    response.status(204).end()
+  }))
+
+  router.post('/:groupId/projects/:projectId/teams/:teamId/leave', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const projectId = getPathParam(request.params.projectId)
+    const teamId = getPathParam(request.params.teamId)
+    if (!userId || !projectId || !teamId ||
+      !uuidPattern.test(projectId) || !uuidPattern.test(teamId)) {
+      response.status(400).json({ error: 'invalid_project_team', message: 'Project Team không hợp lệ.' })
+      return
+    }
+    const projectAccess = await resolveProjectAccess(pool, projectId, userId)
+    const teamLeader = await requireTeamLeader(pool, teamId, userId)
+    const projectTeamLeader = await requireProjectTeamLeader(pool, projectId, teamId, userId)
+    if (!projectAccess?.isProjectManager && !teamLeader && !projectTeamLeader) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền kết thúc sự tham gia của Team.' })
+      return
+    }
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const result = await client.query<{ project_id: string }>(
+        `UPDATE project_teams
+         SET left_at = COALESCE(left_at, now()),
+             project_team_leader_user_id = NULL,
+             updated_at = now()
+         WHERE project_id = $1 AND team_id = $2 AND left_at IS NULL
+         RETURNING project_id`,
+        [projectId, teamId],
+      )
+      if (!result.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(404).json({ error: 'project_team_not_found', message: 'Project Team không tồn tại hoặc đã kết thúc.' })
+        return
+      }
+      await client.query(
+        `INSERT INTO activity_logs (
+           group_id, actor_user_id, event_type, target_type, target_id, metadata
+         )
+         VALUES ($1, $2, 'project_team_left',
+           'project_team', $3,
+           jsonb_build_object('project_id', $4::text, 'team_id', $1::text))`,
+        [teamId, userId, teamId, projectId],
+      )
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+    response.status(204).end()
+  }))
+
+  router.put('/:groupId/projects/:projectId/teams/:teamId/leader', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const projectId = getPathParam(request.params.projectId)
+    const teamId = getPathParam(request.params.teamId)
+    const targetUserId = isRecord(request.body) && typeof request.body.userId === 'string'
+      ? request.body.userId
+      : ''
+    if (!userId || !projectId || !teamId || !uuidPattern.test(projectId) ||
+      !uuidPattern.test(teamId) || !uuidPattern.test(targetUserId)) {
+      response.status(400).json({ error: 'invalid_project_team_leader', message: 'Project Team Leader không hợp lệ.' })
+      return
+    }
+    const access = await resolveProjectAccess(pool, projectId, userId)
+    if (!access?.isProjectManager) {
+      response.status(403).json({ error: 'forbidden', message: 'Chỉ Project Manager mới được bổ nhiệm Project Team Leader.' })
+      return
+    }
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const member = await client.query<{ user_id: string }>(
+        `SELECT ptm.user_id
+         FROM project_team_members ptm
+         JOIN project_access_memberships pam
+           ON pam.project_id = ptm.project_id
+          AND pam.user_id = ptm.user_id
+          AND pam.left_at IS NULL
+         JOIN group_memberships gm
+           ON gm.group_id = ptm.team_id
+          AND gm.user_id = ptm.user_id
+          AND gm.left_at IS NULL
+         WHERE ptm.project_id = $1
+           AND ptm.team_id = $2
+           AND ptm.user_id = $3
+           AND ptm.left_at IS NULL
+         FOR UPDATE`,
+        [projectId, teamId, targetUserId],
+      )
+      if (!member.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(400).json({ error: 'invalid_project_team_leader', message: 'Người được chọn phải là Project Team Member đang hoạt động.' })
+        return
+      }
+      await client.query(
+        `UPDATE project_teams
+         SET project_team_leader_user_id = $3,
+             updated_at = now()
+         WHERE project_id = $1 AND team_id = $2
+           AND left_at IS NULL
+         RETURNING project_id, team_id`,
+        [projectId, teamId, targetUserId],
+      )
+      await client.query(
+        `INSERT INTO activity_logs (
+           group_id, actor_user_id, event_type, target_type, target_id, metadata
+         )
+         VALUES ($1, $2, 'project_team_leader_changed',
+           'project_team', $3,
+           jsonb_build_object('project_id', $4::text, 'team_id', $1::text, 'user_id', $5::text))`,
+        [teamId, userId, teamId, projectId, targetUserId],
+      )
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+    response.json({
+      leader: { projectId, teamId, userId: targetUserId },
+    })
+  }))
+
+  router.post('/:groupId/projects/:projectId/tasks/:taskId/team-assignments', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const projectId = getPathParam(request.params.projectId)
+    const taskId = getPathParam(request.params.taskId)
+    const teamId = isRecord(request.body) && typeof request.body.teamId === 'string'
+      ? request.body.teamId
+      : ''
+    if (!userId || !projectId || !taskId ||
+      !uuidPattern.test(projectId) || !uuidPattern.test(taskId) || !uuidPattern.test(teamId)) {
+      response.status(400).json({ error: 'invalid_team_assignment', message: 'Task hoặc Team không hợp lệ.' })
+      return
+    }
+    const access = await resolveProjectAccess(pool, projectId, userId)
+    if (!access?.isProjectManager) {
+      response.status(403).json({ error: 'project_manager_required', message: 'Chỉ Project Manager mới được giao Task cho Team.' })
+      return
+    }
+    const client = await pool.connect()
+    let notification: NotificationEvent | null = null
+    let created: TeamTaskAssignmentRecord | null = null
+    try {
+      await client.query('BEGIN')
+      const task = await client.query<{ id: string }>(
+        `SELECT id FROM tasks
+         WHERE id = $1 AND project_id = $2 AND archived_at IS NULL
+         FOR UPDATE`,
+        [taskId, projectId],
+      )
+      if (!task.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(404).json({ error: 'task_not_found', message: 'Task không tồn tại trong Project.' })
+        return
+      }
+      const projectTeam = await lockEligibleProjectTeam(client, projectId, teamId)
+      if (!projectTeam) {
+        await client.query('ROLLBACK')
+        response.status(422).json({ error: 'team_not_in_project', message: 'Team chưa tham gia Project.' })
+        return
+      }
+      const existing = await client.query<{ id: string }>(
+        `SELECT id FROM task_team_assignments
+         WHERE task_id = $1 AND project_id = $2 AND team_id = $3
+           AND status IN ('PENDING', 'ACCEPTED', 'IN_PROGRESS')
+         LIMIT 1
+         FOR UPDATE`,
+        [taskId, projectId, teamId],
+      )
+      if (existing.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(409).json({ error: 'team_assignment_active', message: 'Team đã có responsibility đang hoạt động cho Task này.' })
+        return
+      }
+      const teamAssignment = await createTeamTaskAssignment(client, {
+        taskId,
+        projectId,
+        teamId,
+        teamLeaderUserId: projectTeam.project_team_leader_user_id,
+        assignedByUserId: userId,
+      })
+      created = teamAssignment.assignment
+      notification = teamAssignment.notification
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+    if (notification) notificationHub.publishNotification(notification)
+    response.status(201).json({ assignment: created })
+  }))
+
+  router.get('/:groupId/projects/:projectId/tasks/:taskId/team-assignments', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const projectId = getPathParam(request.params.projectId)
+    const taskId = getPathParam(request.params.taskId)
+    if (!userId || !projectId || !taskId ||
+      !uuidPattern.test(projectId) || !uuidPattern.test(taskId)) {
+      response.status(400).json({ error: 'invalid_team_assignment', message: 'Assignment không hợp lệ.' })
+      return
+    }
+    if (!(await resolveProjectAccess(pool, projectId, userId))) {
+      response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền truy cập Project.' })
+      return
+    }
+    const result = await pool.query(
+      `SELECT id, task_id, project_id, team_id,
+         assigned_by_user_id, accepted_by_user_id, cancelled_by_user_id,
+         status, assigned_at, accepted_at, completed_at, cancelled_at,
+         released_at, created_at, updated_at
+       FROM task_team_assignments
+       WHERE task_id = $1 AND project_id = $2
+       ORDER BY assigned_at DESC`,
+      [taskId, projectId],
+    )
+    response.json({ assignments: result.rows })
+  }))
+
+  router.get('/:groupId/team-task-assignments', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const teamId = getPathParam(request.params.groupId)
+    const projectId = getSingleQueryValue(request.query.projectId)
+    if (!userId || !teamId || !projectId ||
+      !uuidPattern.test(teamId) || !uuidPattern.test(projectId)) {
+      response.status(400).json({ error: 'invalid_team', message: 'Team không hợp lệ.' })
+      return
+    }
+    const projectAccess = await resolveProjectAccess(pool, projectId, userId)
+    const projectTeamLeader = await requireProjectTeamLeader(pool, projectId, teamId, userId)
+    if (!projectAccess?.isProjectManager && !projectTeamLeader) {
+      response.status(403).json({ error: 'forbidden', message: 'Chỉ Project Manager hoặc Project Team Leader của Team này mới xem được Inbox.' })
+      return
+    }
+    const result = await pool.query(
+      `SELECT tta.id, tta.task_id, tta.project_id, tta.team_id,
+         tta.status, tta.assigned_at, tta.accepted_at, tta.completed_at,
+         tta.cancelled_at, tta.released_at,
+         t.title AS task_title
+       FROM task_team_assignments tta
+       JOIN tasks t ON t.id = tta.task_id
+       JOIN project_teams pt
+         ON pt.project_id = tta.project_id
+        AND pt.team_id = tta.team_id
+        AND pt.left_at IS NULL
+       JOIN project_team_invitations pti
+         ON pti.id = pt.accepted_invitation_id
+        AND pti.status = 'ACCEPTED'
+       WHERE tta.team_id = $1::uuid
+         AND tta.project_id = $2::uuid
+       ORDER BY tta.assigned_at DESC`,
+      [teamId, projectId],
+    )
+    response.json({ assignments: result.rows })
+  }))
+
+  router.post('/:groupId/projects/:projectId/team-task-assignments/:assignmentId/accept', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const projectId = getPathParam(request.params.projectId)
+    const teamId = getPathParam(request.params.groupId)
+    const assignmentId = getPathParam(request.params.assignmentId)
+    if (!userId || !projectId || !teamId || !assignmentId ||
+      !uuidPattern.test(projectId) || !uuidPattern.test(teamId) || !uuidPattern.test(assignmentId)) {
+      response.status(400).json({ error: 'invalid_team_assignment', message: 'Assignment không hợp lệ.' })
+      return
+    }
+    const assignmentScope = await pool.query<{ team_id: string }>(
+      `SELECT team_id FROM task_team_assignments
+       WHERE id = $1 AND project_id = $2 AND team_id = $3
+       LIMIT 1`,
+      [assignmentId, projectId, teamId],
+    )
+    if (!assignmentScope.rows[0]) {
+      response.status(404).json({ error: 'team_assignment_not_found', message: 'Không tìm thấy Team Assignment.' })
+      return
+    }
+    if (!(await requireProjectTeamLeader(pool, projectId, teamId, userId))) {
+      response.status(403).json({ error: 'project_team_leader_required', message: 'Chỉ Project Team Leader mới tiếp nhận Task.' })
+      return
+    }
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const current = await client.query<{ status: string }>(
+        `SELECT status FROM task_team_assignments
+         WHERE id = $1::uuid AND project_id = $2::uuid AND team_id = $3::uuid
+         FOR UPDATE`,
+        [assignmentId, projectId, teamId],
+      )
+      if (!current.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(404).json({ error: 'team_assignment_not_found', message: 'Không tìm thấy Assignment.' })
+        return
+      }
+      if (current.rows[0].status !== 'PENDING') {
+        await client.query('ROLLBACK')
+        response.status(409).json({ error: 'team_assignment_not_pending', message: 'Assignment không còn PENDING.' })
+        return
+      }
+      await client.query(
+        `UPDATE task_team_assignments
+         SET status = 'ACCEPTED',
+             accepted_by_user_id = $4::uuid,
+             accepted_at = now(),
+             updated_at = now()
+         WHERE id = $1::uuid AND project_id = $2::uuid AND team_id = $3::uuid
+           AND status = 'PENDING'`,
+        [assignmentId, projectId, teamId, userId],
+      )
+      await client.query(
+        `INSERT INTO activity_logs (
+           group_id, actor_user_id, event_type, target_type, target_id, metadata
+         )
+         SELECT $1::uuid, $2::uuid, 'task_team_assignment_accepted',
+           'task_team_assignment', $3::uuid,
+           jsonb_build_object(
+             'project_id', $4::uuid::text,
+             'team_id', $1::uuid::text
+           )
+         WHERE NOT EXISTS (
+           SELECT 1 FROM activity_logs
+           WHERE actor_user_id = $2::uuid
+             AND event_type = 'task_team_assignment_accepted'
+             AND target_type = 'task_team_assignment'
+             AND target_id = $3::uuid
+         )`,
+        [teamId, userId, assignmentId, projectId],
+      )
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+    response.json({ assignment: { id: assignmentId, status: 'ACCEPTED' } })
+  }))
+
+  router.post('/:groupId/projects/:projectId/team-task-assignments/:assignmentId/reject', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const projectId = getPathParam(request.params.projectId)
+    const teamId = getPathParam(request.params.groupId)
+    const assignmentId = getPathParam(request.params.assignmentId)
+    if (!userId || !projectId || !teamId || !assignmentId ||
+      !uuidPattern.test(projectId) || !uuidPattern.test(teamId) || !uuidPattern.test(assignmentId)) {
+      response.status(400).json({ error: 'invalid_team_assignment', message: 'Assignment không hợp lệ.' })
+      return
+    }
+    if (!(await requireProjectTeamLeader(pool, projectId, teamId, userId))) {
+      response.status(403).json({ error: 'project_team_leader_required', message: 'Chỉ Project Team Leader mới từ chối Task.' })
+      return
+    }
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const current = await client.query<{ status: string }>(
+        `SELECT status FROM task_team_assignments
+         WHERE id = $1::uuid AND project_id = $2::uuid AND team_id = $3::uuid
+         FOR UPDATE`,
+        [assignmentId, projectId, teamId],
+      )
+      if (!current.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(404).json({ error: 'team_assignment_not_found', message: 'Không tìm thấy Assignment.' })
+        return
+      }
+      if (current.rows[0].status !== 'PENDING') {
+        await client.query('ROLLBACK')
+        response.status(409).json({ error: 'team_assignment_not_pending', message: 'Assignment không còn PENDING.' })
+        return
+      }
+      await client.query(
+        `UPDATE task_team_assignments
+         SET status = 'CANCELLED',
+             cancelled_by_user_id = $4::uuid,
+             cancelled_at = now(),
+             released_at = now(),
+             updated_at = now()
+         WHERE id = $1::uuid AND project_id = $2::uuid AND team_id = $3::uuid
+           AND status = 'PENDING'`,
+        [assignmentId, projectId, teamId, userId],
+      )
+      await client.query(
+        `INSERT INTO activity_logs (
+           group_id, actor_user_id, event_type, target_type, target_id, metadata
+         )
+         SELECT $1::uuid, $2::uuid, 'task_team_assignment_rejected',
+           'task_team_assignment', $3::uuid,
+           jsonb_build_object(
+             'project_id', $4::uuid::text,
+             'team_id', $1::uuid::text
+           )
+         WHERE NOT EXISTS (
+           SELECT 1 FROM activity_logs
+           WHERE actor_user_id = $2::uuid
+             AND event_type = 'task_team_assignment_rejected'
+             AND target_type = 'task_team_assignment'
+             AND target_id = $3::uuid
+         )`,
+        [teamId, userId, assignmentId, projectId],
+      )
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+    response.json({ assignment: { id: assignmentId, status: 'CANCELLED' } })
+  }))
+
+  router.patch('/:groupId/projects/:projectId/team-task-assignments/:assignmentId/status', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const projectId = getPathParam(request.params.projectId)
+    const teamId = getPathParam(request.params.groupId)
+    const assignmentId = getPathParam(request.params.assignmentId)
+    const status = isRecord(request.body) && typeof request.body.status === 'string'
+      ? request.body.status
+      : ''
+    if (!userId || !projectId || !teamId || !assignmentId ||
+      !uuidPattern.test(projectId) || !uuidPattern.test(teamId) || !uuidPattern.test(assignmentId) ||
+      !['IN_PROGRESS', 'COMPLETED', 'CANCELLED'].includes(status)) {
+      response.status(400).json({ error: 'invalid_team_assignment_status', message: 'Trạng thái Team Assignment không hợp lệ.' })
+      return
+    }
+    const projectAccess = await resolveProjectAccess(pool, projectId, userId)
+    const projectTeamLeader = await requireProjectTeamLeader(pool, projectId, teamId, userId)
+    if (!projectTeamLeader && !(status === 'CANCELLED' && projectAccess?.isProjectManager)) {
+      response.status(403).json({ error: 'forbidden', message: 'Chỉ Project Team Leader hoặc Project Manager được cập nhật responsibility.' })
+      return
+    }
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const current = await client.query<{ status: string }>(
+        `SELECT status FROM task_team_assignments
+         WHERE id = $1::uuid AND project_id = $2::uuid AND team_id = $3::uuid
+         FOR UPDATE`,
+        [assignmentId, projectId, teamId],
+      )
+      if (!current.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(404).json({ error: 'team_assignment_not_found', message: 'Không tìm thấy Assignment.' })
+        return
+      }
+      if (status === 'IN_PROGRESS' && current.rows[0].status !== 'ACCEPTED') {
+        await client.query('ROLLBACK')
+        response.status(409).json({ error: 'invalid_team_assignment_transition', message: 'Chỉ assignment ACCEPTED mới chuyển sang IN_PROGRESS.' })
+        return
+      }
+      if (status === 'COMPLETED' && current.rows[0].status !== 'IN_PROGRESS') {
+        await client.query('ROLLBACK')
+        response.status(409).json({ error: 'invalid_team_assignment_transition', message: 'Chỉ assignment IN_PROGRESS mới chuyển sang COMPLETED.' })
+        return
+      }
+      if (status === 'CANCELLED' && ['COMPLETED', 'CANCELLED'].includes(current.rows[0].status)) {
+        await client.query('ROLLBACK')
+        response.status(409).json({ error: 'team_assignment_terminal', message: 'Assignment đã ở trạng thái kết thúc.' })
+        return
+      }
+      await client.query(
+        `UPDATE task_team_assignments
+         SET status = $4::text,
+             accepted_by_user_id = CASE WHEN $4::text = 'IN_PROGRESS' THEN accepted_by_user_id ELSE accepted_by_user_id END,
+             completed_at = CASE WHEN $4::text = 'COMPLETED' THEN now() ELSE completed_at END,
+             cancelled_by_user_id = CASE WHEN $4::text = 'CANCELLED' THEN $5::uuid ELSE cancelled_by_user_id END,
+             cancelled_at = CASE WHEN $4::text = 'CANCELLED' THEN now() ELSE cancelled_at END,
+             released_at = CASE WHEN $4::text = 'CANCELLED' THEN now() ELSE released_at END,
+             updated_at = now()
+         WHERE id = $1::uuid AND project_id = $2::uuid AND team_id = $3::uuid
+           AND status = CASE
+             WHEN $4::text = 'IN_PROGRESS' THEN 'ACCEPTED'
+             WHEN $4::text = 'COMPLETED' THEN 'IN_PROGRESS'
+             WHEN $4::text = 'CANCELLED' THEN status
+             ELSE status
+           END
+         RETURNING id`,
+        [assignmentId, projectId, teamId, status, userId],
+      )
+      if (status === 'CANCELLED') {
+        await client.query(
+          `UPDATE task_assignees
+           SET unassigned_at = now(),
+               status = 'unassigned'
+           WHERE task_id = (
+             SELECT task_id
+             FROM task_team_assignments
+             WHERE id = $1::uuid AND project_id = $2::uuid AND team_id = $3::uuid
+           )
+             AND team_id = $3::uuid
+             AND assignment_kind = 'team'
+             AND unassigned_at IS NULL`,
+          [assignmentId, projectId, teamId],
+        )
+      }
+      await client.query(
+        `INSERT INTO activity_logs (
+             group_id, actor_user_id, event_type, target_type, target_id, metadata
+           )
+        SELECT $1::uuid, $2::uuid, 'task_team_assignment_status_changed',
+          'task_team_assignment', $3::uuid,
+             jsonb_build_object(
+            'project_id', $4::uuid::text,
+            'team_id', $1::uuid::text,
+               'status', $5::text
+             )
+           WHERE NOT EXISTS (
+             SELECT 1 FROM activity_logs
+          WHERE actor_user_id = $2::uuid
+               AND event_type = 'task_team_assignment_status_changed'
+               AND target_type = 'task_team_assignment'
+            AND target_id = $3::uuid
+               AND metadata->>'status' = $5::text
+           )`,
+        [teamId, userId, assignmentId, projectId, status],
+      )
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+    response.json({ assignment: { id: assignmentId, status } })
+  }))
+
+  router.put('/:groupId/projects/:projectId/tasks/:taskId/team-assignees', asyncRoute(async (request, response) => {
+    const userId = request.authenticatedUser?.id
+    const projectId = getPathParam(request.params.projectId)
+    const taskId = getPathParam(request.params.taskId)
+    const teamId = getPathParam(request.params.groupId)
+    if (!userId || !projectId || !taskId || !teamId ||
+      !uuidPattern.test(projectId) || !uuidPattern.test(taskId) || !uuidPattern.test(teamId)) {
+      response.status(400).json({ error: 'invalid_team_assignees', message: 'Phân công Team không hợp lệ.' })
+      return
+    }
+    if (!(await requireProjectTeamLeader(pool, projectId, teamId, userId))) {
+      response.status(403).json({ error: 'project_team_leader_required', message: 'Chỉ Project Team Leader mới phân công thành viên.' })
+      return
+    }
+    const assigneeUserIds = isRecord(request.body) && Array.isArray(request.body.assigneeUserIds)
+      ? [...new Set(request.body.assigneeUserIds.filter((id): id is string =>
+        typeof id === 'string' && uuidPattern.test(id)))]
+      : null
+    if (!assigneeUserIds) {
+      response.status(400).json({ error: 'invalid_assignees', message: 'Danh sách Assignee không hợp lệ.' })
+      return
+    }
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const assignment = await client.query<{ id: string }>(
+        `SELECT id FROM task_team_assignments
+         WHERE task_id = $1 AND project_id = $2 AND team_id = $3
+           AND status IN ('ACCEPTED', 'IN_PROGRESS')
+           AND released_at IS NULL
+         FOR UPDATE`,
+        [taskId, projectId, teamId],
+      )
+      if (!assignment.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(409).json({ error: 'team_assignment_not_active', message: 'Task Team Assignment chưa được chấp nhận.' })
+        return
+      }
+      for (const targetUserId of assigneeUserIds) {
+        const member = await client.query<{ user_id: string }>(
+          `SELECT ptm.user_id
+           FROM project_team_members ptm
+           JOIN project_access_memberships pam
+             ON pam.project_id = ptm.project_id
+            AND pam.user_id = ptm.user_id
+            AND pam.left_at IS NULL
+           JOIN group_memberships gm
+             ON gm.group_id = ptm.team_id
+            AND gm.user_id = ptm.user_id
+            AND gm.left_at IS NULL
+           WHERE ptm.project_id = $1
+             AND ptm.team_id = $2
+             AND ptm.user_id = $3
+             AND ptm.left_at IS NULL
+           FOR SHARE`,
+          [projectId, teamId, targetUserId],
+        )
+        if (!member.rows[0]) {
+          await client.query('ROLLBACK')
+          response.status(400).json({ error: 'invalid_team_assignee', message: 'Người được giao phải là Project Team Member đang hoạt động.' })
+          return
+        }
+        await client.query(
+          `INSERT INTO task_assignees (
+             task_id, group_id, user_id, assigned_by_user_id,
+             assigned_at, recorded_at, status, team_id, assignment_kind
+           )
+           SELECT $1, $2, $3, $4, now(), now(), 'assigned', $2, 'team'
+           WHERE NOT EXISTS (
+             SELECT 1 FROM task_assignees
+             WHERE task_id = $1
+               AND user_id = $3
+               AND assignment_kind = 'team'
+               AND team_id = $2
+               AND unassigned_at IS NULL
+           )`,
+          [taskId, teamId, targetUserId, userId],
+        )
+      }
+      await client.query(
+        `INSERT INTO notifications (
+           recipient_user_id, group_id, type, target_type, target_id, payload
+         )
+         SELECT target_id, $2, 'TASK_TEAM_ASSIGNED',
+           'task', $1,
+           jsonb_build_object(
+             'title', 'Bạn được phân công Task',
+             'message', 'Project Team Leader đã phân công bạn thực hiện Task.'
+           )
+         FROM unnest($3::uuid[]) AS target_id
+         WHERE NOT EXISTS (
+           SELECT 1 FROM notifications n
+           WHERE n.recipient_user_id = target_id
+             AND n.type = 'TASK_TEAM_ASSIGNED'
+             AND n.target_type = 'task'
+             AND n.target_id = $1
+         )`,
+        [taskId, teamId, assigneeUserIds],
+      )
+      await client.query(
+        `INSERT INTO activity_logs (
+           group_id, actor_user_id, event_type, target_type, target_id, metadata
+         )
+         SELECT $1, $2, 'task_team_assignees_changed',
+           'task', $3,
+           jsonb_build_object(
+             'project_id', $4::text,
+             'team_id', $1::text,
+             'assignee_user_ids', $5::jsonb
+           )
+         WHERE NOT EXISTS (
+           SELECT 1 FROM activity_logs
+           WHERE actor_user_id = $2
+             AND event_type = 'task_team_assignees_changed'
+             AND target_type = 'task'
+             AND target_id = $3
+             AND metadata->>'team_id' = $1::text
+         )`,
+        [teamId, userId, taskId, projectId, JSON.stringify(assigneeUserIds)],
+      )
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+    response.json({ assignees: assigneeUserIds })
+  }))
+
   router.get('/:groupId/tasks/:taskId/comments', asyncRoute(async (request, response) => {
     const userId = request.authenticatedUser?.id
     const groupId = getPathParam(request.params.groupId)
@@ -3192,7 +5063,7 @@ export function createGroupRouter(
     }
     if (task.rows[0].project_id) {
       const access = await getProjectAccess(pool, task.rows[0].project_id, userId)
-      if (access?.group_id !== groupId && !['owner', 'admin'].includes(membership.role)) {
+      if (!access) {
         response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền xem bình luận này.' })
         return
       }
@@ -3233,7 +5104,7 @@ export function createGroupRouter(
     }
     if (task.rows[0].project_id) {
       const access = await getProjectAccess(pool, task.rows[0].project_id, userId)
-      if (access?.group_id !== groupId && !['owner', 'admin'].includes(membership.role)) {
+      if (!access) {
         response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền bình luận trong project này.' })
         return
       }
@@ -3261,15 +5132,16 @@ export function createGroupRouter(
       response.status(400).json({ error: 'invalid_group_id', message: 'Nhóm không hợp lệ.' })
       return
     }
+    const projectId = getSingleQueryValue(request.query.projectId)
     const membership = await getGroupMembership(pool, groupId, userId)
-    if (!membership) {
+    if (!membership && !projectId) {
       response.status(403).json({ error: 'forbidden', message: 'Bạn không thuộc nhóm này.' })
       return
     }
-    const projectId = getSingleQueryValue(request.query.projectId)
     if (projectId) {
       const access = await getProjectAccess(pool, projectId, userId)
-      if (access?.group_id !== groupId && !['owner', 'admin'].includes(membership.role)) {
+      if (!access || (access.group_id !== groupId &&
+        (!membership || !['owner', 'admin'].includes(membership.role)))) {
         response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền xem hoạt động project.' })
         return
       }

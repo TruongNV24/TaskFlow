@@ -32,10 +32,14 @@ export class NotificationHub {
     const publicKey = environment.VAPID_PUBLIC_KEY
     const privateKey = environment.VAPID_PRIVATE_KEY
     const subject = environment.VAPID_SUBJECT
-    this.vapidPublicKey = publicKey
     if (publicKey && privateKey && subject) {
-      webPush.setVapidDetails(subject, publicKey, privateKey)
-      this.pushConfigured = true
+      try {
+        webPush.setVapidDetails(subject, publicKey, privateKey)
+        this.vapidPublicKey = publicKey
+        this.pushConfigured = true
+      } catch {
+        console.error('Browser push is disabled because VAPID settings are invalid.')
+      }
     }
   }
 
@@ -64,11 +68,21 @@ export class NotificationHub {
   }
 
   publishNotification(notification: NotificationEvent) {
+    console.info('[taskflow-push] notification_committed', {
+      notificationId: notification.id,
+      recipientUserId: notification.recipient_user_id,
+      type: notification.type,
+    })
     this.sendToUser(notification.recipient_user_id, {
       event: 'notification',
       notification,
     })
-    void this.sendPush(notification)
+    void this.sendPush(notification).catch((error: unknown) => {
+      console.error(
+        '[taskflow-push] dispatch_failed',
+        this.getSafeErrorMetadata(error),
+      )
+    })
   }
 
   publishRead(userId: string, notificationIds: string[]) {
@@ -84,7 +98,15 @@ export class NotificationHub {
   }
 
   private async sendPush(notification: NotificationEvent) {
-    if (!this.pushConfigured) return
+    const context = {
+      notificationId: notification.id,
+      recipientUserId: notification.recipient_user_id,
+      type: notification.type,
+    }
+    if (!this.pushConfigured) {
+      console.info('[taskflow-push] skipped_not_configured', context)
+      return
+    }
     let subscriptions
     try {
       subscriptions = await this.pool.query<{
@@ -99,9 +121,22 @@ export class NotificationHub {
         [notification.recipient_user_id],
       )
     } catch (error) {
-      console.error('Failed to load browser push subscriptions.', error)
+      console.error(
+        '[taskflow-push] subscription_lookup_failed',
+        context,
+        this.getSafeErrorMetadata(error),
+      )
       return
     }
+    console.info('[taskflow-push] subscriptions_loaded', {
+      ...context,
+      subscriptionCount: subscriptions.rows.length,
+    })
+    if (subscriptions.rows.length === 0) {
+      console.info('[taskflow-push] skipped_no_subscription', context)
+      return
+    }
+
     const title = String(notification.payload.title ?? 'Thông báo TaskFlow')
     const body = String(notification.payload.message ?? 'Bạn có một cập nhật mới.')
     const payload = JSON.stringify({
@@ -111,34 +146,75 @@ export class NotificationHub {
         ? `/tasks/${notification.target_id}`
         : notification.target_type === 'group_invitation' && notification.group_id
           ? `/invite/group`
+          : notification.target_type === 'project_access_invitation'
+            ? '/projects'
           : '/',
     })
 
     await Promise.all(subscriptions.rows.map(async (subscription) => {
       try {
-        await webPush.sendNotification({
+        const result = await webPush.sendNotification({
           endpoint: subscription.endpoint,
           keys: { p256dh: subscription.p256dh, auth: subscription.auth },
         }, payload)
+        console.info('[taskflow-push] service_accepted', {
+          ...context,
+          subscriptionId: subscription.id,
+          statusCode: result.statusCode,
+        })
       } catch (error) {
-        const statusCode =
-          typeof error === 'object' && error !== null && 'statusCode' in error
-            ? Number(error.statusCode)
-            : 0
+        const metadata = this.getSafeErrorMetadata(error)
+        const statusCode = metadata.statusCode ?? 0
         if (statusCode === 404 || statusCode === 410) {
           try {
-            await this.pool.query(
+            const result = await this.pool.query(
               'DELETE FROM push_subscriptions WHERE id = $1',
               [subscription.id],
             )
+            console.warn('[taskflow-push] expired_subscription_removed', {
+              ...context,
+              subscriptionId: subscription.id,
+              removed: result.rowCount === 1,
+              statusCode,
+            })
           } catch (cleanupError) {
-            console.error('Failed to remove expired push subscription.', cleanupError)
+            console.error(
+              '[taskflow-push] expired_subscription_cleanup_failed',
+              {
+                ...context,
+                subscriptionId: subscription.id,
+                statusCode,
+                ...this.getSafeErrorMetadata(cleanupError),
+              },
+            )
           }
         } else {
-          console.error('Failed to send browser push notification.', error)
+          console.error('[taskflow-push] service_rejected', {
+            ...context,
+            subscriptionId: subscription.id,
+            ...metadata,
+          })
         }
       }
     }))
+  }
+
+  private getSafeErrorMetadata(error: unknown) {
+    if (typeof error !== 'object' || error === null) {
+      return { errorName: 'UnknownError' }
+    }
+    const record = error as {
+      name?: unknown
+      code?: unknown
+      statusCode?: unknown
+    }
+    return {
+      errorName: typeof record.name === 'string' ? record.name : 'Error',
+      ...(typeof record.code === 'string' ? { errorCode: record.code } : {}),
+      ...(typeof record.statusCode === 'number'
+        ? { statusCode: record.statusCode }
+        : {}),
+    }
   }
 }
 

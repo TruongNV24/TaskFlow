@@ -1148,6 +1148,7 @@
 .group-form input,
 .group-form textarea,
 .group-form select,
+.project-member-add input,
 .project-member-add select,
 .task-assignee-row select,
 .invite-form input,
@@ -1514,6 +1515,26 @@
 
 .project-member-add select {
   width: 100%;
+}
+
+.project-member-add input {
+  width: 100%;
+}
+
+.project-member-add--existing {
+  margin-top: 12px;
+}
+
+.project-access-invitations {
+  margin-bottom: 20px;
+}
+
+.project-access-invitations h3 {
+  margin: 0 0 12px;
+}
+
+.field-success {
+  color: #28714e;
 }
 
 .group-task-list {
@@ -3425,5 +3446,281 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+.project-team-workspace {
+  display: grid;
+  gap: 16px;
+}
+
+.project-team-section {
+  display: grid;
+  gap: 14px;
+}
+
+.project-team-section h3 {
+  margin: 0;
+}
+
+.project-team-heading,
+.project-team-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.project-team-heading {
+  justify-content: space-between;
+}
+
+.project-team-toolbar input,
+.project-team-toolbar select,
+.project-team-heading > select {
+  min-width: min(280px, 100%);
+  min-height: 40px;
+  padding: 8px 11px;
+  border: 1px solid #dfe7e2;
+  border-radius: 10px;
+  background: #fff;
+  color: #344139;
+  font: inherit;
+}
+
+.project-team-section .empty-state-copy {
+  margin: 0;
+}
+
+.project-team-member-picker {
+  min-width: 0;
+  width: 100%;
+  margin: 10px 0 2px;
+  padding: 14px;
+  border: 1px solid #dfe7e2;
+  border-radius: 14px;
+  background: #fbfcfb;
+}
+
+.project-team-member-picker legend {
+  padding: 0 6px;
+  color: #344139;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.project-team-member-picker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  color: #78827b;
+  font-size: 11px;
+}
+
+.project-team-member-select-all {
+  border: 0;
+  background: transparent;
+  color: #16866a;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.project-team-member-list {
+  display: grid;
+  gap: 8px;
+}
+
+.project-team-member-option {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 58px;
+  padding: 9px 10px;
+  border: 1px solid #e4ebe6;
+  border-radius: 12px;
+  background: #fff;
+  cursor: pointer;
+  transition: 160ms ease;
+}
+
+.project-team-member-option:hover {
+  border-color: #a9cbbd;
+  background: #f8fcfa;
+}
+
+.project-team-member-option--selected {
+  border-color: #72b79f;
+  background: #eff8f4;
+  box-shadow: inset 3px 0 0 #16866a;
+}
+
+.project-team-member-option input {
+  width: 17px;
+  height: 17px;
+  accent-color: #16866a;
+}
+
+.project-team-member-avatar {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #dff3e8, #dbeafe);
+  color: #11755c;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.project-team-member-info {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.project-team-member-info strong,
+.project-team-member-info small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-team-member-info strong {
+  color: #344139;
+  font-size: 12px;
+}
+
+.project-team-member-info small {
+  color: #87928b;
+  font-size: 10px;
+}
+
+.project-team-member-badge {
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: #dff3e8;
+  color: #11755c;
+  font-size: 9px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.project-team-member-check {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border: 1px solid #d7e2dc;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.project-team-member-option--selected .project-team-member-check {
+  border-color: #16866a;
+  background: #16866a;
+}
+
+.task-team-assignment {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+}
+
+.task-team-assignment-panel {
+  display: grid;
+  width: 100%;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid #e8ecf5;
+  border-radius: 14px;
+  background: linear-gradient(145deg, #fff, #f8fbff);
+}
+
+.task-team-assignment-card {
+  display: grid;
+  gap: 10px;
+  padding: 13px;
+  border: 1px solid #e8ecf5;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.task-team-assignee-list,
+.task-team-member-editor {
+  display: grid;
+  gap: 8px;
+}
+
+.task-team-assignee-list > strong,
+.task-team-member-editor > strong {
+  color: #475569;
+  font-size: 12px;
+}
+
+.task-team-member-editor select[multiple] {
+  width: 100%;
+  min-height: 100px;
+  padding: 8px;
+  border: 1px solid #dfe7e2;
+  border-radius: 10px;
+  background: #fff;
+  color: #344139;
+  font: inherit;
+}
+
+.task-team-assignment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.task-team-status--pending {
+  background: #fff7ed;
+  color: #9a5b12;
+}
+
+.task-team-status--accepted {
+  background: #eff6ff;
+  color: #2456a6;
+}
+
+.task-team-status--in_progress {
+  background: #f5f3ff;
+  color: #6941a5;
+}
+
+.task-team-status--completed {
+  background: #ecfdf5;
+  color: #28714e;
+}
+
+.task-team-status--cancelled {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+@media (max-width: 680px) {
+  .project-team-heading,
+  .project-team-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .project-team-toolbar input,
+  .project-team-toolbar select,
+  .project-team-heading > select,
+  .project-team-toolbar .button {
+    width: 100%;
+  }
+
+  .task-team-assignment-actions > .button,
+  .task-team-assignment-card > .button {
+    width: 100%;
   }
 }

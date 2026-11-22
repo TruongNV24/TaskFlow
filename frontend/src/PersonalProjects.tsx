@@ -5,14 +5,27 @@ type TaskPriority = 'low' | 'medium' | 'high' | 'urgent'
 
 interface PersonalProject {
   id: string
+  group_id: string | null
   name: string
   description: string | null
   status: 'active' | 'completed'
+  project_type: 'personal' | 'collaborative'
+  role: 'admin' | 'member'
+  is_project_manager: boolean
   start_date?: string | null
   due_at?: string | null
   task_total: number
   task_completed: number
   progress: number | null
+}
+
+interface ProjectInvitation {
+  id: string
+  project_id: string
+  project_name: string
+  inviter_name: string
+  status: 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED'
+  expires_at: string
 }
 
 interface ProjectTask {
@@ -66,8 +79,10 @@ function formatDueDate(value: string | null) {
 
 export default function PersonalProjects({
   onOpenNavigation,
+  onOpenCollaborativeProject,
 }: {
   onOpenNavigation: () => void
+  onOpenCollaborativeProject: (project: PersonalProject) => void
 }) {
   const [projects, setProjects] = useState<PersonalProject[]>([])
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
@@ -86,12 +101,16 @@ export default function PersonalProjects({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
+  const [search, setSearch] = useState('')
+  const [invitations, setInvitations] = useState<ProjectInvitation[]>([])
+  const [invitationBusyId, setInvitationBusyId] = useState<string | null>(null)
+  const [notice, setNotice] = useState('')
   const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? null
 
   const loadProjects = useCallback(async () => {
     try {
       const response = await fetch(
-        `/api/tasks/projects${showArchivedProjects ? '?archived=true' : ''}`,
+        `/api/projects?archived=${showArchivedProjects}&search=${encodeURIComponent(search.trim())}`,
         { credentials: 'include' },
       )
       if (!response.ok) throw new Error(await getApiError(response, 'Không thể tải dự án.'))
@@ -107,11 +126,25 @@ export default function PersonalProjects({
     } finally {
       setLoading(false)
     }
-  }, [showArchivedProjects])
+  }, [search, showArchivedProjects])
 
   useEffect(() => {
     void Promise.resolve().then(() => loadProjects())
   }, [loadProjects, reloadKey])
+
+  useEffect(() => {
+    let active = true
+    void fetch('/api/projects/invitations/received?status=PENDING', { credentials: 'include' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await getApiError(response, 'Không thể tải lời mời Project.'))
+        const result: { invitations: ProjectInvitation[] } = await response.json()
+        if (active) setInvitations(result.invitations)
+      })
+      .catch((loadError: unknown) => {
+        if (active) setError(loadError instanceof Error ? loadError.message : 'Không thể tải lời mời Project.')
+      })
+    return () => { active = false }
+  }, [reloadKey])
 
   useEffect(() => {
     if (!selectedProjectId) {
@@ -246,6 +279,27 @@ export default function PersonalProjects({
       setReloadKey((key) => key + 1)
     } catch (restoreError) {
       setError(restoreError instanceof Error ? restoreError.message : 'Không thể khôi phục dự án.')
+    }
+  }
+
+  async function respondToInvitation(invitation: ProjectInvitation, action: 'accept' | 'reject') {
+    if (invitationBusyId) return
+    setInvitationBusyId(invitation.id)
+    setError('')
+    setNotice('')
+    try {
+      const response = await fetch(`/api/projects/invitations/${invitation.id}/${action}`, {
+        method: 'POST',
+        credentials: 'include',
+      })
+      if (!response.ok) throw new Error(await getApiError(response, 'Không thể phản hồi lời mời Project.'))
+      setInvitations((current) => current.filter((item) => item.id !== invitation.id))
+      setNotice(action === 'accept' ? `Đã tham gia Project "${invitation.project_name}".` : 'Đã từ chối lời mời Project.')
+      if (action === 'accept') setReloadKey((key) => key + 1)
+    } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : 'Không thể phản hồi lời mời Project.')
+    } finally {
+      setInvitationBusyId(null)
     }
   }
 
@@ -576,11 +630,32 @@ export default function PersonalProjects({
           <>
             <div className="page-heading">
               <div>
-                <p className="section-eyebrow">CÁ NHÂN</p>
-                <h1>Dự án của tôi</h1>
-                <p className="page-description">Nhóm công việc thành dự án và chia nhỏ thành các công việc con.</p>
+                <p className="section-eyebrow">KHÔNG GIAN CÔNG VIỆC</p>
+                <h1>Dự án</h1>
+                <p className="page-description">Quản lý dự án cá nhân và các dự án cộng tác tại cùng một nơi.</p>
               </div>
             </div>
+            {invitations.length > 0 && (
+              <section className="content-card" aria-labelledby="project-invitations-title">
+                <h2 id="project-invitations-title">Lời mời Project</h2>
+                <ul className="group-list">
+                  {invitations.map((invitation) => (
+                    <li key={invitation.id} className="group-list-item">
+                      <div>
+                        <strong>{invitation.project_name}</strong>
+                        <small>Mời bởi {invitation.inviter_name} · Hết hạn {new Date(invitation.expires_at).toLocaleDateString('vi-VN')}</small>
+                      </div>
+                      <div className="group-action-list">
+                        <button type="button" className="button button--primary button--small" disabled={invitationBusyId !== null} onClick={() => void respondToInvitation(invitation, 'accept')}>
+                          {invitationBusyId === invitation.id ? 'Đang xử lý…' : 'Chấp nhận'}
+                        </button>
+                        <button type="button" className="button button--secondary button--small" disabled={invitationBusyId !== null} onClick={() => void respondToInvitation(invitation, 'reject')}>Từ chối</button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
             <form className="personal-project-create" onSubmit={(event) => void createProject(event)}>
               <input
                 required
@@ -602,6 +677,13 @@ export default function PersonalProjects({
               </button>
             </form>
             <div className="project-toolbar">
+              <input
+                type="search"
+                aria-label="Tìm kiếm dự án"
+                placeholder="Tìm dự án…"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
               <button
                 type="button"
                 className="button button--secondary"
@@ -615,6 +697,7 @@ export default function PersonalProjects({
               </button>
             </div>
             {error && <p className="field-error" role="alert">{error}</p>}
+            {notice && <p className="field-success" role="status">{notice}</p>}
             {loading ? (
               <div className="task-empty-state"><h2>Đang tải dự án…</h2></div>
             ) : projects.length ? (
@@ -626,21 +709,27 @@ export default function PersonalProjects({
                       disabled={showArchivedProjects}
                       onClick={() => {
                         if (showArchivedProjects) return
+                        if (project.project_type === 'collaborative') {
+                          onOpenCollaborativeProject(project)
+                          return
+                        }
                         setTasks([])
                         setError('')
                         setLoading(true)
                         setSelectedProjectId(project.id)
                       }}
                     >
-                      <span className="section-eyebrow">DỰ ÁN CÁ NHÂN</span>
+                      <span className="section-eyebrow">{project.project_type === 'personal' ? 'DỰ ÁN CÁ NHÂN' : 'DỰ ÁN CỘNG TÁC'}</span>
                       <strong>{project.name}</strong>
                       <span>{project.description || 'Chưa có mô tả'}</span>
                       <span>{project.task_completed}/{project.task_total} công việc hoàn thành · {project.progress === null ? 'Chưa có tiến độ' : `${project.progress}%`}</span>
                     </button>
                     {showArchivedProjects && (
-                      <button className="button button--secondary button--small" type="button" onClick={() => void restoreProject(project)}>
-                        Khôi phục
-                      </button>
+                      project.project_type === 'personal' ? (
+                        <button className="button button--secondary button--small" type="button" onClick={() => void restoreProject(project)}>
+                          Khôi phục
+                        </button>
+                      ) : <span className="pill">Dự án cộng tác đã lưu trữ</span>
                     )}
                   </article>
                 ))}

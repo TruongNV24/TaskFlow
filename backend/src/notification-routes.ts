@@ -89,12 +89,21 @@ export function createNotificationRouter(
     response.json({
       supportedByServer: hub.isPushConfigured(),
       subscriptionCount: result.rows[0]?.subscription_count ?? 0,
+      enabled:
+        hub.isPushConfigured() && (result.rows[0]?.subscription_count ?? 0) > 0,
     })
   }))
 
   router.post('/push/subscriptions', asyncRoute(async (request, response) => {
     const userId = request.authenticatedUser?.id
     if (!userId) return
+    if (!hub.isPushConfigured()) {
+      response.status(503).json({
+        error: 'push_unavailable',
+        message: 'Thông báo đẩy chưa được cấu hình trên máy chủ.',
+      })
+      return
+    }
     const subscription = request.body?.subscription ?? request.body
     const endpoint =
       typeof subscription?.endpoint === 'string' ? subscription.endpoint : ''
@@ -198,10 +207,15 @@ export function createNotificationRouter(
            COALESCE(n.payload->>'message', '') AS body,
            gi.email AS invitation_email,
            gi.role AS invitation_role,
-           gi.expires_at AS invitation_expires_at,
-           g.name AS group_name,
+           COALESCE(gi.expires_at, pti.expires_at) AS invitation_expires_at,
+           COALESCE(g.name, team_group.name, pti_project.name) AS group_name,
            inviter.display_name AS inviter_name,
            CASE
+             WHEN pti.id IS NOT NULL AND pti.status = 'PENDING' THEN 'PENDING'
+             WHEN pti.id IS NOT NULL AND pti.status = 'ACCEPTED' THEN 'ACCEPTED'
+             WHEN pti.id IS NOT NULL AND pti.status = 'REJECTED' THEN 'DECLINED'
+             WHEN pti.id IS NOT NULL AND pti.status = 'CANCELLED' THEN 'REVOKED'
+             WHEN pti.id IS NOT NULL AND pti.expires_at <= now() THEN 'EXPIRED'
              WHEN gi.id IS NULL THEN NULL
              WHEN gi.accepted_at IS NOT NULL THEN 'ACCEPTED'
              WHEN gi.declined_at IS NOT NULL THEN 'DECLINED'
@@ -212,6 +226,11 @@ export function createNotificationRouter(
          FROM notifications n
          LEFT JOIN group_invitations gi ON gi.id = n.invitation_id
          LEFT JOIN groups g ON g.id = gi.group_id
+         LEFT JOIN project_team_invitations pti
+           ON n.target_type = 'project_team_invitation'
+          AND pti.id = n.target_id
+         LEFT JOIN projects pti_project ON pti_project.id = pti.project_id
+         LEFT JOIN groups team_group ON team_group.id = pti.team_id
          LEFT JOIN users inviter ON inviter.id = gi.invited_by_user_id
          WHERE n.recipient_user_id = $1
          ORDER BY n.created_at DESC

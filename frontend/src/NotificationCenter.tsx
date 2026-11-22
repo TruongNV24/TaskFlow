@@ -8,6 +8,8 @@ interface NotificationItem {
   id: string
   type: string
   group_id: string | null
+  target_type: string | null
+  target_id: string | null
   payload: Record<string, unknown>
   title: string
   body: string
@@ -38,6 +40,7 @@ interface NotificationCenterProps {
   onUnreadCountChange: (count: number) => void
   onOpenGroup: (groupId: string) => void
   onOpenNavigation: () => void
+  onOpenProjects: () => void
 }
 
 const filters: Array<{ value: NotificationFilter; label: string }> = [
@@ -75,6 +78,7 @@ export default function NotificationCenter({
   onUnreadCountChange,
   onOpenGroup,
   onOpenNavigation,
+  onOpenProjects,
 }: NotificationCenterProps) {
   const [notifications, setNotifications] = useState<NotificationItem[]>([])
   const [linkInvitation, setLinkInvitation] = useState<LinkInvitation | null>(null)
@@ -85,8 +89,18 @@ export default function NotificationCenter({
   const [busyId, setBusyId] = useState('')
   const [acceptedGroup, setAcceptedGroup] = useState<{ id: string; name: string } | null>(null)
   const [pushStatus, setPushStatus] = useState<
-    'unsupported' | 'loading' | 'off' | 'on' | 'denied'
-  >('loading')
+    'unsupported' | 'off' | 'on' | 'denied'
+  >(() => {
+    if (
+      !('serviceWorker' in navigator) ||
+      !('PushManager' in window) ||
+      !('Notification' in window)
+    ) {
+      return 'unsupported'
+    }
+    return Notification.permission === 'denied' ? 'denied' : 'off'
+  })
+  const [pushBusy, setPushBusy] = useState(false)
   const [pushMessage, setPushMessage] = useState('')
   const token = new URLSearchParams(window.location.search).get('token')
 
@@ -155,24 +169,32 @@ export default function NotificationCenter({
   }, [loadNotifications])
 
   useEffect(() => {
-    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
-      setPushStatus('unsupported')
-      return
-    }
-    if (Notification.permission === 'denied') {
-      setPushStatus('denied')
-      return
-    }
+    if (
+      !('serviceWorker' in navigator) ||
+      !('PushManager' in window) ||
+      !('Notification' in window) ||
+      Notification.permission === 'denied'
+    ) return
     void Promise.all([
-      navigator.serviceWorker.ready,
+      navigator.serviceWorker.getRegistration(),
       fetch('/api/notifications/push/status', { credentials: 'include' }),
     ]).then(async ([registration, response]) => {
       if (!response.ok) {
         setPushStatus('off')
         return
       }
-      const status: { subscriptionCount: number } = await response.json()
-      const subscription = await registration.pushManager.getSubscription()
+      const status: {
+        subscriptionCount: number
+        supportedByServer: boolean
+      } = await response.json()
+      if (!status.supportedByServer) {
+        setPushStatus('off')
+        setPushMessage('Thông báo đẩy chưa được cấu hình trên máy chủ.')
+        return
+      }
+      const subscription = registration
+        ? await registration.pushManager.getSubscription()
+        : null
       setPushStatus(status.subscriptionCount > 0 && subscription ? 'on' : 'off')
     }).catch(() => setPushStatus('off'))
   }, [])
@@ -181,7 +203,10 @@ export default function NotificationCenter({
     () =>
       notifications.filter((notification) => {
         if (filter === 'unread') return !notification.read_at
-        if (filter === 'invitations') return notification.type === 'GROUP_INVITATION'
+        if (filter === 'invitations') {
+          return notification.type === 'GROUP_INVITATION' ||
+            notification.type.startsWith('PROJECT_ACCESS_INVITATION')
+        }
         if (filter === 'tasks') return isTaskNotification(notification.type)
         return true
       }),
@@ -220,20 +245,29 @@ export default function NotificationCenter({
   }
 
   async function enablePush() {
+    if (pushBusy) return
     if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
-      setPushStatus('unsupported')
+      setPushMessage('Trình duyệt này không hỗ trợ thông báo đẩy.')
       return
     }
+    if (Notification.permission === 'denied') {
+      setPushStatus('denied')
+      setPushMessage('Quyền thông báo đang bị chặn. Hãy cho phép TaskFlow trong cài đặt trang của trình duyệt rồi thử lại.')
+      return
+    }
+    setPushBusy(true)
     setPushMessage('')
     try {
-      const permission = await Notification.requestPermission()
+      const permission =
+        Notification.permission === 'granted'
+          ? 'granted'
+          : await Notification.requestPermission()
       if (permission !== 'granted') {
         setPushStatus(permission === 'denied' ? 'denied' : 'off')
         setPushMessage('Quyền thông báo đã bị từ chối. Hãy cho phép trong cài đặt trình duyệt.')
         return
       }
       const registration = await navigator.serviceWorker.register('/sw.js')
-      await navigator.serviceWorker.ready
       const keyResponse = await fetch('/api/notifications/push/vapid-public-key', {
         credentials: 'include',
       })
@@ -256,34 +290,48 @@ export default function NotificationCenter({
       setPushStatus('on')
       setPushMessage('Thông báo đẩy đã được bật cho thiết bị này.')
     } catch (pushError) {
-      setPushStatus(Notification.permission === 'denied' ? 'denied' : 'off')
+      setPushStatus('off')
       setPushMessage(
         pushError instanceof Error
           ? pushError.message
           : 'Không thể bật thông báo đẩy.',
       )
+    } finally {
+      setPushBusy(false)
     }
   }
 
   async function disablePush() {
+    if (pushBusy) return
+    setPushBusy(true)
     setPushMessage('')
     try {
-      const registration = await navigator.serviceWorker.ready
-      const subscription = await registration.pushManager.getSubscription()
+      const registration = await navigator.serviceWorker.getRegistration()
+      const subscription = registration
+        ? await registration.pushManager.getSubscription()
+        : null
       if (subscription) {
-        await fetch('/api/notifications/push/subscriptions', {
+        const response = await fetch('/api/notifications/push/subscriptions', {
           method: 'DELETE',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ endpoint: subscription.endpoint }),
         })
+        if (!response.ok) {
+          throw new Error(await readApiError(response, 'Không thể tắt thông báo đẩy.'))
+        }
         await subscription.unsubscribe()
       }
       setPushStatus('off')
       setPushMessage('Thông báo đẩy đã được tắt cho thiết bị này.')
-    } catch {
-      setPushStatus('off')
-      setPushMessage('Không thể tắt thông báo đẩy.')
+    } catch (pushError) {
+      setPushMessage(
+        pushError instanceof Error
+          ? pushError.message
+          : 'Không thể tắt thông báo đẩy.',
+      )
+    } finally {
+      setPushBusy(false)
     }
   }
 
@@ -487,17 +535,17 @@ export default function NotificationCenter({
               {pushMessage && <small>{pushMessage}</small>}
             </div>
             {pushStatus === 'on' ? (
-              <button type="button" className="button button--secondary" onClick={() => void disablePush()}>
-                Tắt Push Notification
+              <button type="button" className="button button--secondary" disabled={pushBusy} onClick={() => void disablePush()}>
+                {pushBusy ? 'Đang tắt…' : 'Tắt Push Notification'}
               </button>
             ) : (
               <button
                 type="button"
                 className="button button--primary"
-                disabled={pushStatus === 'loading' || pushStatus === 'denied'}
+                disabled={pushBusy}
                 onClick={() => void enablePush()}
               >
-                Bật Push Notification
+                {pushBusy ? 'Đang bật…' : 'Bật Push Notification'}
               </button>
             )}
           </section>
@@ -563,6 +611,10 @@ export default function NotificationCenter({
           <div className="notification-list">
             {visibleNotifications.map((notification) => {
               const isInvitation = notification.type === 'GROUP_INVITATION'
+              const isProjectInvitation = notification.type.startsWith('PROJECT_ACCESS_INVITATION')
+              const isTeamProjectInvitation =
+                notification.type === 'PROJECT_TEAM_INVITATION'
+                || notification.type === 'PROJECT_TEAM_INVITATION_ACCEPTED'
               const invitationPending =
                 isInvitation && notification.invitation_status === 'PENDING'
               const roleLabel =
@@ -583,6 +635,10 @@ export default function NotificationCenter({
                     <p className="section-eyebrow">
                       {isInvitation
                         ? 'LỜI MỜI THAM GIA NHÓM'
+                        : isProjectInvitation
+                          ? 'LỜI MỜI DỰ ÁN'
+                        : isTeamProjectInvitation
+                          ? 'LỜI MỜI TEAM THAM GIA DỰ ÁN'
                         : isTaskNotification(notification.type)
                           ? 'CÔNG VIỆC'
                           : 'HOẠT ĐỘNG'}
@@ -637,6 +693,22 @@ export default function NotificationCenter({
                       }}
                     >
                       Mở nhóm
+                    </button>
+                  ) : isTeamProjectInvitation && notification.group_id ? (
+                    <button
+                      type="button"
+                      className="button button--primary button--small"
+                      onClick={() => onOpenGroup(notification.group_id as string)}
+                    >
+                      Xem lời mời Team
+                    </button>
+                  ) : isProjectInvitation ? (
+                    <button
+                      type="button"
+                      className="button button--secondary button--small"
+                      onClick={onOpenProjects}
+                    >
+                      Mở dự án
                     </button>
                   ) : null}
                 </article>

@@ -75,13 +75,20 @@ const userTasksCte = `
           )
           AND (
             task.project_id IS NULL
-            OR EXISTS (
+            OR             EXISTS (
               SELECT 1
-              FROM project_memberships project_member
+              FROM project_access_memberships project_member
               WHERE project_member.project_id = task.project_id
-                AND project_member.group_id = task.group_id
                 AND project_member.user_id = $1
                 AND project_member.left_at IS NULL
+            )
+            OR EXISTS (
+              SELECT 1
+              FROM project_memberships legacy_member
+              WHERE legacy_member.project_id = task.project_id
+                AND legacy_member.group_id = task.group_id
+                AND legacy_member.user_id = $1
+                AND legacy_member.left_at IS NULL
             )
             OR EXISTS (
               SELECT 1
@@ -112,11 +119,18 @@ const userTasksCte = `
                 AND (
                   EXISTS (
                     SELECT 1
-                    FROM project_memberships project_member
+                    FROM project_access_memberships project_member
                     WHERE project_member.project_id = accessible_project.id
-                      AND project_member.group_id = task.group_id
                       AND project_member.user_id = $1
                       AND project_member.left_at IS NULL
+                  )
+                  OR EXISTS (
+                    SELECT 1
+                    FROM project_memberships legacy_member
+                    WHERE legacy_member.project_id = accessible_project.id
+                      AND legacy_member.group_id = task.group_id
+                      AND legacy_member.user_id = $1
+                      AND legacy_member.left_at IS NULL
                   )
                   OR EXISTS (
                     SELECT 1
@@ -310,11 +324,18 @@ export function createDashboardRouter(
                    AND (
                      EXISTS (
                        SELECT 1
-                       FROM project_memberships project_member
+                       FROM project_access_memberships project_member
                        WHERE project_member.project_id = project.id
-                         AND project_member.group_id = project.group_id
                          AND project_member.user_id = $1
                          AND project_member.left_at IS NULL
+                     )
+                     OR EXISTS (
+                       SELECT 1
+                       FROM project_memberships legacy_member
+                       WHERE legacy_member.project_id = project.id
+                         AND legacy_member.group_id = project.group_id
+                         AND legacy_member.user_id = $1
+                         AND legacy_member.left_at IS NULL
                      )
                      OR EXISTS (
                        SELECT 1
@@ -373,10 +394,17 @@ export function createDashboardRouter(
                        AND (
                          EXISTS (
                            SELECT 1
-                           FROM project_memberships project_member
+                           FROM project_access_memberships project_member
                            WHERE project_member.project_id = target_project.id
                              AND project_member.user_id = $1
                              AND project_member.left_at IS NULL
+                         )
+                         OR EXISTS (
+                           SELECT 1
+                           FROM project_memberships legacy_member
+                           WHERE legacy_member.project_id = target_project.id
+                             AND legacy_member.user_id = $1
+                             AND legacy_member.left_at IS NULL
                          )
                          OR member.role IN ('owner', 'admin')
                        )
@@ -390,10 +418,17 @@ export function createDashboardRouter(
                    AND (
                      EXISTS (
                        SELECT 1
-                       FROM project_memberships project_member
+                       FROM project_access_memberships project_member
                        WHERE project_member.project_id = target_project.id
                          AND project_member.user_id = $1
                          AND project_member.left_at IS NULL
+                     )
+                     OR EXISTS (
+                       SELECT 1
+                       FROM project_memberships legacy_member
+                       WHERE legacy_member.project_id = target_project.id
+                         AND legacy_member.user_id = $1
+                         AND legacy_member.left_at IS NULL
                      )
                      OR member.role IN ('owner', 'admin')
                    )

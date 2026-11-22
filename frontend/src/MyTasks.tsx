@@ -942,7 +942,8 @@ export default function MyTasks({
   const navItems = [
     { key: 'dashboard' as const, label: 'Dashboard', icon: 'grid' as const, active: selectedNav === 'dashboard' },
     { key: 'tasks' as const, label: 'Công việc của tôi', icon: 'check' as const, active: selectedNav === 'tasks' },
-    { key: 'groups' as const, label: 'Nhóm', icon: 'users' as const, active: selectedNav === 'groups' },
+    { key: 'projects' as const, label: 'Dự án', icon: 'folder' as const, active: selectedNav === 'projects' },
+    { key: 'groups' as const, label: 'Nhóm / Team', icon: 'users' as const, active: selectedNav === 'groups' },
     { key: 'notifications' as const, label: 'Thông báo', icon: 'bell' as const, active: selectedNav === 'notifications' },
     { key: 'settings' as const, label: 'Cài đặt', icon: 'settings' as const, active: selectedNav === 'settings' },
   ]
@@ -1320,8 +1321,14 @@ export default function MyTasks({
                 if (item.key === 'dashboard') {
                   setSelectedNav('dashboard')
                   setMobileNavOpen(false)
-                } else if (item.key === 'tasks' || item.key === 'groups' || item.key === 'notifications') {
+                } else if (item.key === 'tasks' || item.key === 'projects' || item.key === 'groups' || item.key === 'notifications') {
                   setSelectedNav(item.key)
+                  if (item.key === 'projects') {
+                    setGroupToOpen(null)
+                    setProjectToOpen(null)
+                    setGroupNavigationKey((key) => key + 1)
+                    window.history.pushState({}, '', '/projects')
+                  }
                   if (item.key === 'groups') {
                     setGroupToOpen(null)
                     setProjectToOpen(null)
@@ -1337,7 +1344,7 @@ export default function MyTasks({
               {item.key === 'notifications' && unreadNotificationCount > 0 && (
                 <span className="invitation-count" aria-label={`${unreadNotificationCount} thông báo chưa đọc`}>{unreadNotificationCount}</span>
               )}
-              {!item.active && !['tasks', 'groups', 'notifications'].includes(item.key) && <span className="coming-soon">Sắp có</span>}
+              {!item.active && !['tasks', 'projects', 'groups', 'notifications'].includes(item.key) && <span className="coming-soon">Sắp có</span>}
             </button>
           ))}
         </nav>
@@ -1370,8 +1377,8 @@ export default function MyTasks({
             setGroupToOpen(null)
             setProjectToOpen(null)
             setGroupNavigationKey((key) => key + 1)
-            setSelectedNav('groups')
-            window.history.pushState({}, '', '/groups')
+            setSelectedNav('projects')
+            window.history.pushState({}, '', '/projects')
           }}
           onOpenGroup={(groupId, projectId) => {
             setGroupToOpen(groupId)
@@ -1394,9 +1401,9 @@ export default function MyTasks({
           user={user}
           initialGroupId={groupToOpen}
           initialProjectId={projectToOpen}
-          onBackToTasks={() => {
-            window.history.pushState({}, '', '/')
-            setSelectedNav('tasks')
+          onBackToProjects={() => {
+            window.history.pushState({}, '', '/projects')
+            setSelectedNav('projects')
           }}
         />
       ) : selectedNav === 'notifications' ? (
@@ -1404,9 +1411,27 @@ export default function MyTasks({
           onUnreadCountChange={updateUnreadNotificationCount}
           onOpenGroup={openInvitedGroup}
           onOpenNavigation={() => setMobileNavOpen(true)}
+          onOpenProjects={() => {
+            setSelectedNav('projects')
+            window.history.pushState({}, '', '/projects')
+          }}
         />
       ) : selectedNav === 'projects' ? (
-        <PersonalProjects onOpenNavigation={() => setMobileNavOpen(true)} />
+        <PersonalProjects
+          onOpenNavigation={() => setMobileNavOpen(true)}
+          onOpenCollaborativeProject={(project) => {
+            if (!project.group_id) return
+            setGroupToOpen(project.group_id)
+            setProjectToOpen(project.id)
+            setGroupNavigationKey((key) => key + 1)
+            setSelectedNav('groups')
+            window.history.pushState(
+              {},
+              '',
+              `/groups/${encodeURIComponent(project.group_id)}/projects/${encodeURIComponent(project.id)}`,
+            )
+          }}
+        />
       ) : (
         renderTasksPage()
       )}

@@ -1,6 +1,82 @@
 # TaskFlow Database Development Status
 
+## Quyết định kiến trúc
+
+TaskFlow không triển khai Organization hoặc Department. Kiến trúc nghiệp vụ tiếp theo chỉ gồm Personal Workspace, Team, Project, Project Collaboration và Task Management. `groups` sẽ được xem là Team ở tầng nghiệp vụ nhưng bảng và API cũ sẽ được giữ trong giai đoạn chuyển tiếp.
+
+## Quyết định Team tham gia Project
+
+Quan hệ Project–Team được hoàn thiện theo luồng:
+
+1. Project Manager mời Team.
+2. `project_team_invitations` lưu PENDING/ACCEPTED/REJECTED/CANCELLED.
+3. Chỉ Team Leader active phản hồi thay mặt Team.
+4. Team được tham gia qua `project_teams`.
+5. Team Leader chọn thành viên qua `project_team_members`.
+6. Thành viên vẫn cần `project_memberships` để có quyền truy cập Project.
+
+`project_memberships` không được ép thêm `team_id`; phạm vi cột và unique hiện tại của nó chỉ biểu diễn Project access theo Team scope legacy. Khi kiến trúc nhiều Team được triển khai, `project_team_members` cần tách rõ team participation khỏi project access.
+
+Rà soát cuối xác nhận `task_assignees` đã biểu diễn được multi-person assignment nhưng thiếu Team ownership và Team acceptance. Thiết kế đề xuất bổ sung `task_team_assignments`, trong khi `task_assignees` giữ nguyên chức năng cá nhân/status/lịch sử.
+
+Live audit xác nhận 14 active assignee, 0 active Project Assignment thiếu Project Membership và 0 scope mismatch. Thiết kế đề xuất thêm optional `task_assignees.team_id` để phân biệt Team/direct assignment.
+
+Năm quyết định đã chốt:
+
+- Legacy Project Membership active chuyển thành Project-wide access, không tạo Project Team Member mặc định.
+- Project Team Leader bắt buộc là active Project Team Member và chỉ có một leader active.
+- Task Team Assignment dùng PENDING/ACCEPTED/IN_PROGRESS/COMPLETED/CANCELLED.
+- Project Manager và Project Team Leader có quyền theo phạm vi cụ thể; Project Member chỉ tạo Task theo role.
+- Rời Team/Project/Project Team kết thúc membership/assignment active bằng timestamps và bảo toàn lịch sử.
+
 ## Trạng thái đã xác minh
+
+### Giai đoạn 2 – Migration Team–Project đã áp dụng
+
+Ngày 2026-11-20, migration `20261120000100_team_project_participation.cjs` đã được áp dụng trên PostgreSQL `taskflow` sau khi:
+
+- Tạo custom-format backup `taskflow-pre-team-migration-20261120.dump` và kiểm tra catalog bằng `pg_restore --list`.
+- Restore backup thành công vào clone `taskflow_migration_test_20261120`.
+- Chạy migration, rollback có guard, re-apply và kiểm thử transaction trên clone.
+- Chạy preflight production với 0 active orphan/duplicate/scope mismatch.
+- Chạy lại 57 test Backend; toàn bộ pass.
+- Không phát hiện dữ liệu legacy thay đổi về counts hoặc business snapshot; source và clone có cùng legacy-data hash sau migration.
+
+Đã triển khai:
+
+- `project_access_memberships`
+- `project_team_invitations`
+- `project_teams`
+- `project_team_members`
+- `task_team_assignments`
+- `projects.project_manager_user_id`
+- `task_assignees.team_id` và `task_assignees.assignment_kind`
+- Composite FK `tasks(id,project_id)` cho Task Team Assignment
+- Trigger/lifecycle giữ compatibility cho `project_memberships`, Team/Project leave, archive/restore và assignee scope
+
+Live metadata sau migration: 28 bảng nghiệp vụ, 19 migration ghi nhận, 29 primary keys, 67 foreign keys, 45 check constraints, 14 unique constraints, 93 indexes và 37 user triggers.
+
+Kết quả data reconciliation:
+
+- `groups=2`, `group_memberships=4`
+- `projects=4`, `project_memberships=4`
+- `tasks=24`, `task_assignees=16`
+- `notifications=14`, `activity_logs=28`
+- `project_access_memberships=6`, gồm 6 active
+- `project_team_invitations=0`
+- `project_teams=0`
+- `project_team_members=0`
+- `task_team_assignments=0`
+- Không tạo Project Team Member hay Team participation suy diễn từ `projects.group_id`
+
+Chưa triển khai:
+
+- Backend API/authorization cho lời mời Team, accept/reject/cancel và lựa chọn thành viên
+- Frontend Team/Project Participation
+- Notification/activity event mới của Team participation
+- Cutover contract tách legacy `project_memberships` khỏi compatibility path
+
+Không có migration này nào sửa migration cũ hoặc thay đổi Backend/Frontend. Rollback có guard; trước khi dùng trong môi trường có dữ liệu mới, chỉ forward migration hoặc restore backup được phép.
 
 Ngày 2026-10-27, schema đã được kiểm tra trực tiếp trên PostgreSQL 18 local, database `taskflow`, sau khi áp dụng các migration mới. Database có đúng 21 bảng nghiệp vụ và bảng kỹ thuật `pgmigrations`; cả 21 bảng nghiệp vụ hiện có 0 bản ghi. Metadata ghi nhận 22 primary keys, 43 foreign keys, 28 CHECK constraints, 11 UNIQUE constraints và 68 indexes (39 unique indexes); không có FK/CHECK chưa validate hoặc index không hợp lệ. Không có dữ liệu người dùng bị chuyển đổi.
 

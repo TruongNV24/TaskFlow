@@ -242,6 +242,7 @@ async function startTaskAuthorizationServer() {
     [users[4]!.id, 'member'],
   ])
   const activeAssignees = new Set([invitedUser.id])
+  const activeProjectTeamMembers = new Set<string>()
   const assignmentStatuses = new Map<string, string>([[invitedUser.id, 'assigned']])
   const taskUpdates: Array<{ text: string; values: unknown[] }> = []
   const transactionQueries: string[] = []
@@ -326,6 +327,15 @@ async function startTaskAuthorizationServer() {
         return role
           ? { rows: [{ group_id: groupId, role }], rowCount: 1 }
           : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('AS eligible') && text.includes('project_team_members')) {
+        const targetId = String(values[1])
+        return {
+          rows: [{
+            eligible: projectRoles.has(targetId) && !activeProjectTeamMembers.has(targetId),
+          }],
+          rowCount: 1,
+        }
       }
       if (text.includes('FROM project_memberships') && text.includes('SELECT 1')) {
         return projectRoles.has(String(values[2]))
@@ -421,6 +431,7 @@ async function startTaskAuthorizationServer() {
     cookies,
     projectRoles,
     activeAssignees,
+    activeProjectTeamMembers,
     assignmentStatuses,
     taskUpdates,
     transactionQueries,
@@ -576,6 +587,23 @@ describe('group task assignment permissions', () => {
     )
     assert.equal(adminResponse.status, 200)
     assert.deepEqual([...server.activeAssignees], [targetId])
+
+    server.activeProjectTeamMembers.add(targetId)
+    const teamMemberDirectAssignment = await requestAs(
+      projectAdminId,
+      `/api/groups/${groupId}/tasks/${taskId}/assignees`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          assigneeUserIds: [targetId],
+          assignmentKind: 'direct',
+        }),
+      },
+    )
+    assert.equal(teamMemberDirectAssignment.status, 400)
+    assert.deepEqual([...server.activeAssignees], [targetId])
+    server.activeProjectTeamMembers.delete(targetId)
 
     const directStatusUpdate = await requestAs(
       projectAdminId,

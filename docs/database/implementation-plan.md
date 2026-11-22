@@ -1,5 +1,128 @@
 # TaskFlow Database Implementation Plan
 
+## Trạng thái triển khai cuối – 2026-11-20
+
+Migration `20261120000100_team_project_participation` đã được tạo, chạy trên clone và áp dụng thành công trên database production `taskflow`.
+
+Đã hoàn thành:
+
+1. Backup custom-format và catalog `pg_restore --list`.
+2. Restore clone `taskflow_migration_test_20261120`.
+3. Preflight production; không phát hiện orphan/duplicate/scope mismatch.
+4. Migration additive; không sửa migration cũ.
+5. Backfill Project Manager và Project-wide access hợp lệ.
+6. Kiểm thử rollback guard, re-apply, Team lifecycle, Task Assignment, archive/restore, legacy API SQL và leave behavior.
+7. Legacy data reconciliation trước/sau; source và clone legacy snapshot hash khớp.
+
+Chưa triển khai trong giai đoạn Database:
+
+- Backend endpoints cho Team invitation/accept/reject/cancel.
+- Backend endpoints chọn/hủy Project Team Members.
+- Frontend Team participation.
+- Notification/activity cho các workflow mới.
+- Contract đổi reader/writer hoặc xóa schema compatibility.
+
+## Bổ sung quyết định phạm vi ngày 2026-11-20
+
+TaskFlow chốt kiến trúc không triển khai Organization và Department. `groups` được xem là Team về mặt nghiệp vụ; `group_memberships` được xem là Team Membership; API và URL Group cũ được giữ trong giai đoạn tương thích.
+
+Thiết kế Team/Project không thêm Organization. `project_teams` biểu diễn quan hệ nhiều-nhiều. `project_team_invitations` lưu lifecycle lời mời. `project_team_members` tách thành viên được chọn cho từng Team trong Project khỏi `project_memberships`, vốn chỉ quản lý quyền truy cập Project.
+
+## Pre-implementation database audit — ngày 2026-11-20
+
+Báo cáo chi tiết tại [database-pre-implementation-audit.md](./database-pre-implementation-audit.md).
+
+Kết quả live database:
+
+- PostgreSQL `18.6`, database `taskflow`.
+- 18 migration đã chạy.
+- 4 active Project Membership, 0 ended, 0 duplicate/orphan active.
+- 4 active Group Membership, 2 Groups, 2 collaborative Projects.
+- 14 active Task Assignee, 0 active Project Assignment thiếu Project Membership.
+- 0 active Task Assignee có scope mismatch.
+
+Kết luận:
+
+- Schema thực tế bảo toàn các ràng buộc/hierarchy/trigger hiện tại.
+- `project_memberships` vẫn phụ thuộc `group_id` và không thể biểu diễn đầy đủ Project-wide multi-Team access.
+- `task_assignees` phụ thuộc `group_id` và cần optional `team_id` hoặc một compatibility field để phân biệt direct/team assignee.
+- Không phát hiện dữ liệu hiện tại bị orphan trong audit aggregate này.
+- Không được bắt đầu migration khi chưa backup, clone và reconciliation baseline.
+
+## Kế hoạch hoàn thiện Team–Project
+
+Thiết kế bước tiếp theo cần hai quan hệ riêng:
+
+1. `project_team_invitations`: lifecycle lời mời Team tham gia Project.
+2. `project_teams`: quan hệ Team đang tham gia Project sau khi accept.
+3. `project_team_members`: thành viên Team được Team Leader chọn tham gia Project.
+
+Không tạo `project_team_members` bằng JSON. Không ghi Team Member chung của Project nếu chỉ là Team Membership.
+
+### Dependency order đề xuất
+
+1. Project và Team foundation.
+2. `project_team_invitations` và notification/activity handlers.
+3. Accept/reject/cancel authorization.
+4. `project_teams`.
+5. `project_team_members`.
+6. Cập nhật `project_memberships` compatibility/delegation.
+7. Giao công việc cho Team.
+8. Team Leader phân công cho Project Team Members.
+9. Cập nhật task assignees và access checks.
+10. Compatibility UI/API cho `/api/groups/**` và `/groups/...`.
+
+Đối với giao Task, dependency thứ tự là:
+
+1. `project_team_invitations`
+2. `project_teams`
+3. `project_team_members`
+4. `project_memberships` compatibility/new access model
+5. `task_team_assignments`
+6. `task_assignees` individual assignments
+7. status/progress/update authorization
+
+### Ràng buộc migration cần kiểm tra
+
+- `project_team_invitations.status` chỉ nhận PENDING/ACCEPTED/REJECTED/CANCELLED.
+- PENDING invitation phải unique theo `(project_id,team_id)` trong thời điểm pending.
+- ACCEPTED response chỉ được thực hiện bởi active Team Leader/authorized Team Manager.
+- `project_teams.project_team_leader_user_id` phải là active member của Team và Project.
+- `project_team_members` composite PK `(project_id,team_id,user_id)`.
+- `project_team_members` phải có active Team Membership, active Project Membership và accepted `project_teams`.
+- Task assignment vẫn dùng `task_assignees` và chỉ cho người nằm trong Project Team Member/Project Member được phép.
+- Leaving Team, leaving Project hoặc Team leave Project set `left_at` và kết thúc assignments hiện hành theo trigger/service; không hard delete lịch sử.
+- Existing `projects.group_id`, `project_memberships(group_id,project_id,user_id)` và `/api/groups/**` được giữ trong expand/compatibility.
+- Không contract migration cho đến khi reader/writer và frontend đã cut over.
+
+### Quyết định migration đã chốt
+
+1. Preflight legacy Project Membership; phân loại active/ended/duplicate/orphan/mismatch.
+2. Backfill active hợp lệ thành Project-wide access.
+3. Không backfill toàn bộ người thành Project Team Member.
+4. Không suy ra `projects.group_id` thành multi-Team participation nếu không có dữ liệu accept.
+5. Ghi reconciliation count trước và sau; quarantine anomaly thay vì xóa.
+6. Enforce unique active Project Team Leader bằng partial unique hoặc invariant transaction.
+7. Enforce `task_team_assignments.status` CHECK và transition tại Backend.
+8. End active membership/assignment bằng timestamps khi rời Team/Project/Project Team.
+
+### Kịch bản kiểm thử
+
+- Project Manager mời nhiều Team.
+- Team Leader khác nhau accept/reject/cancel.
+- Team Member không được nhận task nếu chưa được Team Leader chọn và chưa có Project Membership.
+- Một User thuộc hai Team trong cùng Project có hai Project Team Member rows.
+- Một direct Project Member không thuộc Team vẫn truy cập Project theo `project_memberships`.
+- Project Team Leader khác Team Leader.
+- Thay đổi Project Team Leader không thay đổi `group_memberships.role`.
+- Project Manager giao task cho Team.
+- Team Leader phân công cho nhiều Project Team Members.
+- Rời Team thu hồi Project Team Member nhưng không tự động xóa task/comment/activity.
+- Rời Project thu hồi Project Membership và kết thúc assignment active.
+- Team rời Project giữ dữ liệu task/lịch sử và chặn task mới.
+- Notification và Activity ghi đầy đủ invite/accept/reject/cancel/add/remove member.
+- Existing Task Hierarchy, Assignee multi-user, Progress, Archive/Restore, comments, notification và authentication pass regression.
+
 ## Kết quả triển khai đã xác minh (2026-10-27)
 
 Các migration giai đoạn đã được tạo và chạy tuần tự trên PostgreSQL 18 local, database `taskflow`. Schema sau triển khai có 21 bảng nghiệp vụ và bảng kỹ thuật `pgmigrations`; cả 21 bảng nghiệp vụ đều rỗng. Audit metadata xác nhận toàn bộ FK/CHECK đã validate, không có index invalid, và migration history ghi nhận đầy đủ.

@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import ProjectTeams from './ProjectTeams.js'
+import TaskTeamAssignments, { type ProjectTeamSummary } from './TaskTeamAssignments.js'
 
 interface User {
   id: string
@@ -40,6 +42,16 @@ interface GroupInvitation {
   declined_at: string | null
 }
 
+interface ProjectTeamInvitation {
+  id: string
+  project_id: string
+  team_id: string
+  status: 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED'
+  expires_at: string
+  created_at: string
+  project_name: string
+}
+
 interface GroupProject {
   id: string
   name: string
@@ -55,6 +67,7 @@ interface GroupProject {
   task_total: number
   task_completed: number
   progress: number | null
+  is_project_manager?: boolean
   role?: 'admin' | 'member'
 }
 
@@ -79,6 +92,8 @@ interface GroupTask {
     display_name: string
     status: 'assigned' | 'in_progress' | 'completed' | 'blocked'
     assigned_at: string | null
+    team_id: string | null
+    assignment_kind: 'direct' | 'team'
   }>
 }
 
@@ -88,6 +103,19 @@ interface ProjectMember {
   display_name: string
   role: 'admin' | 'member'
   joined_at: string
+  left_at?: string | null
+  is_project_manager?: boolean
+  is_active_project_team_member?: boolean
+}
+
+interface ProjectAccessInvitation {
+  id: string
+  invitee_user_id: string
+  email: string
+  display_name: string
+  role: 'admin' | 'member'
+  status: 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED'
+  expires_at: string
 }
 
 interface GroupActivity {
@@ -116,6 +144,8 @@ interface TaskForm {
   startDate: string
   dueAt: string
   assigneeUserIds: string[]
+  assignmentKind: 'none' | 'direct' | 'team'
+  teamId: string
 }
 
 const emptyTaskForm: TaskForm = {
@@ -125,6 +155,8 @@ const emptyTaskForm: TaskForm = {
   startDate: '',
   dueAt: '',
   assigneeUserIds: [],
+  assignmentKind: 'none',
+  teamId: '',
 }
 
 function readApiError(response: Response, fallback: string) {
@@ -241,12 +273,12 @@ export default function GroupManagement({
   user,
   initialGroupId,
   initialProjectId,
-  onBackToTasks,
+  onBackToProjects,
 }: {
   user: User
   initialGroupId?: string | null
   initialProjectId?: string | null
-  onBackToTasks: () => void
+  onBackToProjects: () => void
 }) {
   const [groups, setGroups] = useState<GroupSummary[]>([])
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(initialGroupId ?? null)
@@ -254,13 +286,20 @@ export default function GroupManagement({
   const [members, setMembers] = useState<GroupMember[]>([])
   const [projects, setProjects] = useState<GroupProject[]>([])
   const [invitations, setInvitations] = useState<GroupInvitation[]>([])
+  const [projectTeamInvitations, setProjectTeamInvitations] = useState<ProjectTeamInvitation[]>([])
+  const [projectTeamInvitationMemberIds, setProjectTeamInvitationMemberIds] = useState<Record<string, string[]>>({})
   const [groupTasks, setGroupTasks] = useState<GroupTask[]>([])
   const [selectedProject, setSelectedProject] = useState<GroupProject | null>(null)
   const [projectMembers, setProjectMembers] = useState<ProjectMember[]>([])
+  const [projectAccessInvitations, setProjectAccessInvitations] = useState<ProjectAccessInvitation[]>([])
+  const [projectInviteEmail, setProjectInviteEmail] = useState('')
+  const [projectInviteRole, setProjectInviteRole] = useState<'admin' | 'member'>('member')
+  const [projectInviteBusy, setProjectInviteBusy] = useState(false)
+  const [projectTeams, setProjectTeams] = useState<ProjectTeamSummary[]>([])
   const [newProjectMemberRole, setNewProjectMemberRole] = useState<'admin' | 'member'>('member')
   const [projectTasks, setProjectTasks] = useState<GroupTask[]>([])
   const [activities, setActivities] = useState<GroupActivity[]>([])
-  const [projectTab, setProjectTab] = useState<'overview' | 'tasks' | 'members' | 'activity'>('overview')
+  const [projectTab, setProjectTab] = useState<'overview' | 'tasks' | 'teams' | 'members' | 'activity'>('overview')
   const [showArchivedTasks, setShowArchivedTasks] = useState(false)
   const [showArchivedProjects, setShowArchivedProjects] = useState(false)
   const [projectTaskSearch, setProjectTaskSearch] = useState('')
@@ -297,7 +336,18 @@ export default function GroupManagement({
   const currentRole = groupDetail?.role ?? 'member'
   const canManageGroup = currentRole === 'owner' || currentRole === 'admin'
   const canTransferOwner = currentRole === 'owner'
-  const projectCanManage = canManageGroup || selectedProject?.role === 'admin'
+  const projectCanManage =
+    selectedProject?.is_project_manager === true ||
+    canManageGroup ||
+    selectedProject?.role === 'admin'
+  const independentProjectMembers = projectMembers.filter((member) =>
+    member.left_at == null && member.is_active_project_team_member !== true,
+  )
+  const availableProjectTeams = projectTeams.filter((team) =>
+    team.project_id === selectedProject?.id &&
+    team.left_at === null &&
+    team.project_team_leader_user_id !== null,
+  )
 
   async function loadGroups() {
     try {
@@ -309,6 +359,112 @@ export default function GroupManagement({
     }
   }
 
+  const loadGroupDetail = useCallback(async (groupId: string, showLoading = true) => {
+    if (showLoading) {
+      setDetailLoading(true)
+      setDetailError('')
+    }
+    try {
+      const [groupResponse, membersResponse, projectsResponse, invitationsResponse, teamInvitationsResponse, tasksResponse, activityResponse] = await Promise.all([
+        fetch(`/api/groups/${groupId}`, { credentials: 'include' }),
+        fetch(`/api/groups/${groupId}/members`, { credentials: 'include' }),
+        fetch(`/api/groups/${groupId}/projects?archived=${showArchivedProjects}`, { credentials: 'include' }),
+        fetch(`/api/groups/${groupId}/invitations`, { credentials: 'include' }),
+        fetch(`/api/groups/${groupId}/project-team-invitations`, { credentials: 'include' }),
+        fetch(`/api/groups/${groupId}/tasks?archived=${showArchivedTasks}`, { credentials: 'include' }),
+        fetch(`/api/groups/${groupId}/activity`, { credentials: 'include' }),
+      ])
+
+      const groupResult: { group: GroupDetail } | null = groupResponse.ok ? await groupResponse.json() : null
+      const membersResult: { members: GroupMember[] } | null = membersResponse.ok ? await membersResponse.json() : null
+      const projectsResult: { projects: GroupProject[] } | null = projectsResponse.ok ? await projectsResponse.json() : null
+      const invitationsResult: { invitations: GroupInvitation[] } | null = invitationsResponse.ok ? await invitationsResponse.json() : null
+      const teamInvitationsResult: { invitations: ProjectTeamInvitation[] } | null =
+        teamInvitationsResponse.ok ? await teamInvitationsResponse.json() : null
+      const tasksResult: { tasks: GroupTask[] } | null = tasksResponse.ok ? await tasksResponse.json() : null
+      const activityResult: { activities: GroupActivity[] } | null = activityResponse.ok ? await activityResponse.json() : null
+
+      if (!groupResponse.ok) {
+        throw new Error(await readApiError(groupResponse, 'Không thể tải thông tin nhóm.'))
+      }
+      if (!membersResponse.ok || !projectsResponse.ok || !teamInvitationsResponse.ok ||
+        !tasksResponse.ok || !activityResponse.ok) {
+        const failed = [membersResponse, projectsResponse, teamInvitationsResponse, tasksResponse, activityResponse].find((item) => !item.ok)
+        throw new Error(failed ? await readApiError(failed, 'Không thể tải đầy đủ dữ liệu nhóm.') : 'Không thể tải đầy đủ dữ liệu nhóm.')
+      }
+
+      setGroupDetail(groupResult?.group ?? null)
+      setMembers(membersResult?.members ?? [])
+      setProjects(projectsResult?.projects ?? [])
+      setInvitations(invitationsResult?.invitations ?? [])
+      setProjectTeamInvitations(teamInvitationsResult?.invitations ?? [])
+      setGroupTasks(tasksResult?.tasks ?? [])
+      setActivities(activityResult?.activities ?? [])
+    } catch (error) {
+      setDetailError(error instanceof Error ? error.message : 'Không thể tải dữ liệu nhóm.')
+    } finally {
+      setDetailLoading(false)
+    }
+  }, [showArchivedProjects, showArchivedTasks])
+
+  const loadProject = useCallback(async (projectId: string, groupId = selectedGroupId) => {
+    setDetailLoading(true)
+    setDetailError('')
+    try {
+      const projectResponse = await fetch(`/api/projects/${projectId}`, { credentials: 'include' })
+      if (!projectResponse.ok) {
+        throw new Error(await readApiError(projectResponse, 'Không thể tải project.'))
+      }
+      const projectResult: { project: GroupProject & { group_id: string | null } } =
+        await projectResponse.json()
+      const projectGroupId = projectResult.project.group_id ?? groupId
+      if (!projectGroupId) {
+        throw new Error('Không xác định được nhóm chứa project.')
+      }
+      setSelectedGroupId(projectGroupId)
+      setSelectedProject(projectResult.project)
+      setProjectTab('overview')
+      window.history.replaceState(
+        {},
+        '',
+        `/groups/${encodeURIComponent(projectGroupId)}/projects/${encodeURIComponent(projectId)}`,
+      )
+      const [membersResponse, tasksResponse, activityResponse, teamsResponse] = await Promise.all([
+        fetch(`/api/projects/${projectId}/members`, { credentials: 'include' }),
+        fetch(`/api/groups/${projectGroupId}/tasks?projectId=${encodeURIComponent(projectId)}&archived=${showArchivedTasks}`, { credentials: 'include' }),
+        fetch(`/api/groups/${projectGroupId}/activity?projectId=${encodeURIComponent(projectId)}`, { credentials: 'include' }),
+        fetch(`/api/groups/${projectGroupId}/projects/${projectId}/teams`, { credentials: 'include' }),
+      ])
+      for (const response of [membersResponse, tasksResponse, activityResponse, teamsResponse]) {
+        if (!response.ok) {
+          throw new Error(await readApiError(response, 'Không thể tải đầy đủ dữ liệu project.'))
+        }
+      }
+      const memberResult: { members: ProjectMember[] } = await membersResponse.json()
+      const taskResult: { tasks: GroupTask[] } = await tasksResponse.json()
+      const activityResult: { activities: GroupActivity[] } = await activityResponse.json()
+      const teamsResult: { teams: ProjectTeamSummary[] } = await teamsResponse.json()
+      setProjectMembers(memberResult.members.filter((member) => member.left_at == null))
+      if (projectResult.project.is_project_manager) {
+        const invitationsResponse = await fetch(`/api/projects/${projectId}/invitations`, { credentials: 'include' })
+        if (!invitationsResponse.ok) {
+          throw new Error(await readApiError(invitationsResponse, 'Không thể tải lời mời Project.'))
+        }
+        const invitationResult: { invitations: ProjectAccessInvitation[] } = await invitationsResponse.json()
+        setProjectAccessInvitations(invitationResult.invitations)
+      } else {
+        setProjectAccessInvitations([])
+      }
+      setProjectTeams(teamsResult.teams)
+      setProjectTasks(taskResult.tasks)
+      setActivities(activityResult.activities)
+    } catch (error) {
+      setDetailError(error instanceof Error ? error.message : 'Không thể tải project.')
+    } finally {
+      setDetailLoading(false)
+    }
+  }, [selectedGroupId, showArchivedTasks])
+
   useEffect(() => {
     let active = true
     void (async () => {
@@ -318,9 +474,11 @@ export default function GroupManagement({
           setListError('')
           setGroups(loadedGroups)
           if (initialGroupId) {
-            await loadGroupDetail(initialGroupId, false)
             if (initialProjectId) {
+              setTab('projects')
               await loadProject(initialProjectId, initialGroupId)
+            } else {
+              await loadGroupDetail(initialGroupId, false)
             }
           }
         }
@@ -337,84 +495,7 @@ export default function GroupManagement({
     return () => {
       active = false
     }
-  }, [initialGroupId, initialProjectId])
-
-  async function loadGroupDetail(groupId: string, showLoading = true) {
-    if (showLoading) {
-      setDetailLoading(true)
-      setDetailError('')
-    }
-    try {
-      const [groupResponse, membersResponse, projectsResponse, invitationsResponse, tasksResponse, activityResponse] = await Promise.all([
-        fetch(`/api/groups/${groupId}`, { credentials: 'include' }),
-        fetch(`/api/groups/${groupId}/members`, { credentials: 'include' }),
-        fetch(`/api/groups/${groupId}/projects?archived=${showArchivedProjects}`, { credentials: 'include' }),
-        fetch(`/api/groups/${groupId}/invitations`, { credentials: 'include' }),
-        fetch(`/api/groups/${groupId}/tasks?archived=${showArchivedTasks}`, { credentials: 'include' }),
-        fetch(`/api/groups/${groupId}/activity`, { credentials: 'include' }),
-      ])
-
-      const groupResult: { group: GroupDetail } | null = groupResponse.ok ? await groupResponse.json() : null
-      const membersResult: { members: GroupMember[] } | null = membersResponse.ok ? await membersResponse.json() : null
-      const projectsResult: { projects: GroupProject[] } | null = projectsResponse.ok ? await projectsResponse.json() : null
-      const invitationsResult: { invitations: GroupInvitation[] } | null = invitationsResponse.ok ? await invitationsResponse.json() : null
-      const tasksResult: { tasks: GroupTask[] } | null = tasksResponse.ok ? await tasksResponse.json() : null
-      const activityResult: { activities: GroupActivity[] } | null = activityResponse.ok ? await activityResponse.json() : null
-
-      if (!groupResponse.ok) {
-        throw new Error(await readApiError(groupResponse, 'Không thể tải thông tin nhóm.'))
-      }
-      if (!membersResponse.ok || !projectsResponse.ok || !tasksResponse.ok || !activityResponse.ok) {
-        const failed = [membersResponse, projectsResponse, tasksResponse, activityResponse].find((item) => !item.ok)
-        throw new Error(failed ? await readApiError(failed, 'Không thể tải đầy đủ dữ liệu nhóm.') : 'Không thể tải đầy đủ dữ liệu nhóm.')
-      }
-
-      setGroupDetail(groupResult?.group ?? null)
-      setMembers(membersResult?.members ?? [])
-      setProjects(projectsResult?.projects ?? [])
-      setInvitations(invitationsResult?.invitations ?? [])
-      setGroupTasks(tasksResult?.tasks ?? [])
-      setActivities(activityResult?.activities ?? [])
-    } catch (error) {
-      setDetailError(error instanceof Error ? error.message : 'Không thể tải dữ liệu nhóm.')
-    } finally {
-      setDetailLoading(false)
-    }
-  }
-
-  async function loadProject(projectId: string, groupId = selectedGroupId) {
-    if (!groupId) return
-    setDetailLoading(true)
-    setDetailError('')
-    try {
-      const [projectResponse, membersResponse, tasksResponse, activityResponse] = await Promise.all([
-        fetch(`/api/groups/${groupId}/projects/${projectId}`, { credentials: 'include' }),
-        fetch(`/api/groups/${groupId}/projects/${projectId}/members`, { credentials: 'include' }),
-        fetch(`/api/groups/${groupId}/tasks?projectId=${encodeURIComponent(projectId)}&archived=${showArchivedTasks}`, { credentials: 'include' }),
-        fetch(`/api/groups/${groupId}/activity?projectId=${encodeURIComponent(projectId)}`, { credentials: 'include' }),
-      ])
-      if (!projectResponse.ok) {
-        throw new Error(await readApiError(projectResponse, 'Không thể tải project.'))
-      }
-      for (const response of [membersResponse, tasksResponse, activityResponse]) {
-        if (!response.ok) {
-          throw new Error(await readApiError(response, 'Không thể tải đầy đủ dữ liệu project.'))
-        }
-      }
-      const projectResult: { project: GroupProject } = await projectResponse.json()
-      const memberResult: { members: ProjectMember[] } = await membersResponse.json()
-      const taskResult: { tasks: GroupTask[] } = await tasksResponse.json()
-      const activityResult: { activities: GroupActivity[] } = await activityResponse.json()
-      setSelectedProject(projectResult.project)
-      setProjectMembers(memberResult.members)
-      setProjectTasks(taskResult.tasks)
-      setActivities(activityResult.activities)
-    } catch (error) {
-      setDetailError(error instanceof Error ? error.message : 'Không thể tải project.')
-    } finally {
-      setDetailLoading(false)
-    }
-  }
+  }, [initialGroupId, initialProjectId, loadGroupDetail, loadProject])
 
   useEffect(() => {
     function handlePopState() {
@@ -444,7 +525,7 @@ export default function GroupManagement({
 
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
-  }, [])
+  }, [loadGroupDetail, loadProject])
 
   function openProject(project: GroupProject) {
     setSelectedProject(project)
@@ -712,9 +793,9 @@ export default function GroupManagement({
   }
 
   async function removeProjectMember(member: ProjectMember) {
-    if (!selectedGroupId || !selectedProject || !window.confirm(`Gỡ ${member.display_name} khỏi project?`)) return
+    if (!selectedProject || !window.confirm(`Gỡ ${member.display_name} khỏi project?`)) return
     try {
-      const response = await fetch(`/api/groups/${selectedGroupId}/projects/${selectedProject.id}/members/${member.id}`, {
+      const response = await fetch(`/api/projects/${selectedProject.id}/members/${member.id}`, {
         method: 'DELETE',
         credentials: 'include',
       })
@@ -723,6 +804,109 @@ export default function GroupManagement({
       setToast('Đã gỡ thành viên khỏi project.')
     } catch (error) {
       setDetailError(error instanceof Error ? error.message : 'Không thể gỡ thành viên khỏi project.')
+    }
+  }
+
+  async function updateProjectMemberRole(member: ProjectMember, role: 'admin' | 'member') {
+    if (!selectedProject || member.role === role) return
+    try {
+      const response = await fetch(`/api/projects/${selectedProject.id}/members/${member.id}`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role }),
+      })
+      if (!response.ok) throw new Error(await readApiError(response, 'Không thể cập nhật vai trò thành viên.'))
+      setProjectMembers((current) => current.map((item) => item.id === member.id ? { ...item, role } : item))
+      setToast('Đã cập nhật vai trò Project Member.')
+    } catch (error) {
+      setDetailError(error instanceof Error ? error.message : 'Không thể cập nhật vai trò thành viên.')
+    }
+  }
+
+  async function sendProjectAccessInvitation(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!selectedProject || !projectInviteEmail.trim() || projectInviteBusy) return
+    setProjectInviteBusy(true)
+    setDetailError('')
+    try {
+      const response = await fetch(`/api/projects/${selectedProject.id}/invitations`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: projectInviteEmail.trim(), role: projectInviteRole }),
+      })
+      if (!response.ok) throw new Error(await readApiError(response, 'Không thể mời cá nhân vào Project.'))
+      const result: {
+        invitation: Pick<ProjectAccessInvitation, 'id' | 'role' | 'status' | 'expires_at' | 'invitee_user_id'>
+      } = await response.json()
+      setProjectAccessInvitations((current) => [{
+        ...result.invitation,
+        email: projectInviteEmail.trim(),
+        display_name: '',
+      }, ...current])
+      setProjectInviteEmail('')
+      setToast('Đã gửi lời mời tham gia Project.')
+    } catch (error) {
+      setDetailError(error instanceof Error ? error.message : 'Không thể mời cá nhân vào Project.')
+    } finally {
+      setProjectInviteBusy(false)
+    }
+  }
+
+  async function cancelProjectAccessInvitation(invitation: ProjectAccessInvitation) {
+    if (!selectedProject || !window.confirm(`Hủy lời mời gửi đến ${invitation.email}?`)) return
+    setProjectInviteBusy(true)
+    setDetailError('')
+    try {
+      const response = await fetch(
+        `/api/projects/${selectedProject.id}/invitations/${invitation.id}/cancel`,
+        { method: 'POST', credentials: 'include' },
+      )
+      if (!response.ok) throw new Error(await readApiError(response, 'Không thể hủy lời mời Project.'))
+      setProjectAccessInvitations((current) => current.map((item) =>
+        item.id === invitation.id ? { ...item, status: 'CANCELLED' } : item,
+      ))
+      setToast('Đã hủy lời mời Project.')
+    } catch (error) {
+      setDetailError(error instanceof Error ? error.message : 'Không thể hủy lời mời Project.')
+    } finally {
+      setProjectInviteBusy(false)
+    }
+  }
+
+  async function respondToProjectTeamInvitation(
+    invitation: ProjectTeamInvitation,
+    action: 'accept' | 'reject',
+  ) {
+    if (invitation.status !== 'PENDING') return
+    setDetailError('')
+    try {
+      const memberUserIds = action === 'accept'
+        ? (projectTeamInvitationMemberIds[invitation.id] ?? [user.id])
+        : undefined
+      const response = await fetch(
+        `/api/groups/${invitation.team_id}/projects/${invitation.project_id}/team-invitations/${invitation.id}/${action}`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: action === 'accept' ? { 'Content-Type': 'application/json' } : undefined,
+          body: action === 'accept' ? JSON.stringify({ memberUserIds }) : undefined,
+        },
+      )
+      if (!response.ok) {
+        throw new Error(await readApiError(response, 'Không thể cập nhật lời mời Project Team.'))
+      }
+      const result: { invitation: { status: ProjectTeamInvitation['status'] } } =
+        await response.json()
+      setProjectTeamInvitations((current) => current.map((item) =>
+        item.id === invitation.id ? { ...item, status: result.invitation.status } : item,
+      ))
+      setToast(action === 'accept'
+        ? 'Đã chấp nhận lời mời tham gia Project.'
+        : 'Đã từ chối lời mời tham gia Project.')
+    } catch (error) {
+      setDetailError(error instanceof Error ? error.message : 'Không thể cập nhật lời mời Project Team.')
     }
   }
 
@@ -739,7 +923,13 @@ export default function GroupManagement({
       priority: task.priority,
       startDate: dateInputValue(task.start_date),
       dueAt: dateTimeInputValue(task.due_at),
-      assigneeUserIds: task.assignees.map((item) => item.id),
+      assigneeUserIds: task.assignees
+        .filter((item) => item.assignment_kind !== 'team')
+        .map((item) => item.id),
+      assignmentKind: task.assignees.some((item) => item.assignment_kind !== 'team')
+        ? 'direct'
+        : 'none',
+      teamId: '',
     } : emptyTaskForm)
     setTaskEditorMode(mode)
   }
@@ -755,6 +945,41 @@ export default function GroupManagement({
     if (!selectedGroupId || !taskForm.title.trim()) return
     const mode = taskEditorMode
     if (!mode) return
+    const projectAssignmentKind = selectedProject
+      ? mode === 'create' && taskForm.assignmentKind === 'team'
+        ? 'team'
+        : mode === 'create' && taskForm.assignmentKind === 'none'
+          ? 'none'
+        : 'direct'
+      : 'legacy'
+    if (selectedProject && mode === 'create' && taskForm.assignmentKind === 'team') {
+      if (
+        selectedProject.is_project_manager !== true ||
+        !availableProjectTeams.some((team) => team.team_id === taskForm.teamId)
+      ) {
+        setDetailError('Chọn một Project Team đã tham gia và đang hoạt động.')
+        return
+      }
+    }
+    if (
+      selectedProject &&
+      mode === 'create' &&
+      taskForm.assignmentKind === 'direct' &&
+      taskForm.assigneeUserIds.length === 0
+    ) {
+      setDetailError('Chọn ít nhất một Project Member độc lập hoặc tạo Task chung của Project.')
+      return
+    }
+    if (
+      selectedProject &&
+      projectAssignmentKind === 'direct' &&
+      taskForm.assigneeUserIds.some((id) =>
+        !independentProjectMembers.some((member) => member.id === id),
+      )
+    ) {
+      setDetailError('Direct Assignee phải là Project Member độc lập.')
+      return
+    }
     const existingTask = editingTaskId
       ? [...groupTasks, ...projectTasks].find((task) => task.id === editingTaskId)
       : undefined
@@ -781,7 +1006,10 @@ export default function GroupManagement({
     setSavingTask(true)
     setDetailError('')
     const previousAssigneeIds = existingTask
-      ? existingTask.assignees.map((assignee) => assignee.id).sort()
+      ? existingTask.assignees
+        .filter((assignee) => assignee.assignment_kind !== 'team')
+        .map((assignee) => assignee.id)
+        .sort()
       : []
     const nextAssigneeIds = [...taskForm.assigneeUserIds].sort()
     const assignmentsChanged =
@@ -808,7 +1036,19 @@ export default function GroupManagement({
               ...(mode === 'create' && selectedProject
                 ? { parentTaskId }
                 : {}),
-              ...(!editing ? { assigneeUserIds: taskForm.assigneeUserIds } : {}),
+              ...(!editing
+                ? {
+                    assigneeUserIds: projectAssignmentKind === 'team'
+                      ? []
+                      : taskForm.assigneeUserIds,
+                    ...(selectedProject ? {
+                      assignmentKind: projectAssignmentKind,
+                      ...(projectAssignmentKind === 'team'
+                        ? { teamId: taskForm.teamId }
+                        : {}),
+                    } : {}),
+                  }
+                : {}),
             }),
           },
         )
@@ -820,7 +1060,10 @@ export default function GroupManagement({
           method: 'PUT',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ assigneeUserIds: taskForm.assigneeUserIds }),
+          body: JSON.stringify({
+            assigneeUserIds: taskForm.assigneeUserIds,
+            assignmentKind: selectedProject ? 'direct' : 'legacy',
+          }),
         })
         if (!response.ok) {
           const message = await readApiError(response, 'Không thể cập nhật người được giao.')
@@ -1135,7 +1378,12 @@ export default function GroupManagement({
 
   function renderTaskForm() {
     if (!taskEditorMode) return null
-    const availableMembers = selectedProject ? projectMembers : members
+    const availableMembers = selectedProject ? independentProjectMembers : members
+    const selectingProjectAssignment = Boolean(selectedProject && taskEditorMode === 'create')
+    const showDirectAssignees =
+      !selectedProject || !selectingProjectAssignment || taskForm.assignmentKind === 'direct'
+    const showTeamSelector =
+      Boolean(selectedProject && selectingProjectAssignment && taskForm.assignmentKind === 'team')
     const canEditFields = taskEditorMode !== 'assign'
     const parentTask = parentTaskId
       ? projectTasks.find((task) => task.id === parentTaskId)
@@ -1202,34 +1450,98 @@ export default function GroupManagement({
               />
             </>
           )}
-          <strong className="form-section-label">Người được giao</strong>
-          {availableMembers.length === 0 ? (
-            <p className="empty-state-copy">
-              {selectedProject ? 'Thêm thành viên vào project trước khi giao việc.' : 'Nhóm chưa có thành viên khả dụng.'}
-            </p>
-          ) : (
-            <div className="assignee-picker">
-              {availableMembers.map((member) => (
-                <label key={member.id}>
-                  <input
-                    type="checkbox"
-                    checked={taskForm.assigneeUserIds.includes(member.id)}
-                    onChange={(event) => setTaskForm((current) => ({
-                      ...current,
-                      assigneeUserIds: event.target.checked
-                        ? [...current.assigneeUserIds, member.id]
-                        : current.assigneeUserIds.filter((id) => id !== member.id),
-                    }))}
-                  />
-                  <span>{member.display_name || member.email}<small>{member.email}</small></span>
-                </label>
-              ))}
-            </div>
+          {selectingProjectAssignment && (
+            <>
+              <label htmlFor="task-assignment-kind">Hình thức giao việc</label>
+              <select
+                id="task-assignment-kind"
+                value={taskForm.assignmentKind}
+                onChange={(event) => {
+                  const assignmentKind = event.target.value as TaskForm['assignmentKind']
+                  setTaskForm((current) => ({
+                    ...current,
+                    assignmentKind,
+                    assigneeUserIds: assignmentKind === 'direct'
+                      ? current.assigneeUserIds
+                      : [],
+                    teamId: assignmentKind === 'team' ? current.teamId : '',
+                  }))
+                }}
+              >
+                <option value="none">Công việc chung của Project</option>
+                <option value="direct">Giao trực tiếp cho cá nhân</option>
+                {selectedProject?.is_project_manager === true && (
+                  <option value="team">Giao cho Project Team</option>
+                )}
+              </select>
+            </>
+          )}
+          {showTeamSelector && (
+            <>
+              <label htmlFor="task-team-id">Project Team</label>
+              {availableProjectTeams.length === 0 ? (
+                <p className="empty-state-copy">Không có Project Team đã tham gia và đang hoạt động.</p>
+              ) : (
+                <select
+                  id="task-team-id"
+                  required
+                  value={taskForm.teamId}
+                  onChange={(event) => setTaskForm((current) => ({
+                    ...current,
+                    teamId: event.target.value,
+                  }))}
+                >
+                  <option value="">Chọn Project Team</option>
+                  {availableProjectTeams.map((team) => (
+                    <option key={team.team_id} value={team.team_id}>{team.team_name}</option>
+                  ))}
+                </select>
+              )}
+            </>
+          )}
+          {showDirectAssignees && (
+            <>
+              <strong className="form-section-label">
+                {selectedProject ? 'Project Member độc lập được giao' : 'Người được giao'}
+              </strong>
+              {availableMembers.length === 0 ? (
+                <p className="empty-state-copy">
+                  {selectedProject
+                    ? 'Không có Project Member độc lập khả dụng.'
+                    : 'Nhóm chưa có thành viên khả dụng.'}
+                </p>
+              ) : (
+                <div className="assignee-picker">
+                  {availableMembers.map((member) => (
+                    <label key={member.id}>
+                      <input
+                        type="checkbox"
+                        checked={taskForm.assigneeUserIds.includes(member.id)}
+                        onChange={(event) => setTaskForm((current) => ({
+                          ...current,
+                          assigneeUserIds: event.target.checked
+                            ? [...current.assigneeUserIds, member.id]
+                            : current.assigneeUserIds.filter((id) => id !== member.id),
+                        }))}
+                      />
+                      <span>{member.display_name || member.email}<small>{member.email}</small></span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </>
           )}
           {detailError && <p className="field-error" role="alert">{detailError}</p>}
           <div className="dialog-actions">
             <button type="button" className="button button--secondary" onClick={() => setTaskEditorMode(null)}>Hủy</button>
-            <button className="button button--primary" type="submit" disabled={savingTask}>
+            <button
+              className="button button--primary"
+              type="submit"
+              disabled={
+                savingTask ||
+                (showTeamSelector && !availableProjectTeams.some((team) => team.team_id === taskForm.teamId))
+              }
+            >
               {savingTask ? 'Đang lưu…' : taskEditorMode === 'assign' ? 'Lưu phân công' : 'Lưu công việc'}
             </button>
           </div>
@@ -1306,6 +1618,9 @@ export default function GroupManagement({
       const hasChildren = children.length > 0
       const collapsed = collapsedTaskIds.includes(task.id)
       const completedChildren = children.filter((child) => child.status === 'done').length
+      const directAssignees = task.assignees.filter((assignee) =>
+        assignee.assignment_kind !== 'team',
+      )
       return (
         <article
           className={`group-task-card${task.status === 'done' ? ' group-task-card--completed' : ''}`}
@@ -1346,10 +1661,10 @@ export default function GroupManagement({
             {hasChildren && <span>Tiến độ công việc con: {completedChildren}/{children.length}</span>}
           </div>
           <div className="task-assignees">
-            <strong>Người được giao ({task.assignees.length})</strong>
-            {task.assignees.length === 0 ? (
+            <strong>Direct Assignee ({directAssignees.length})</strong>
+            {directAssignees.length === 0 ? (
               <p className="empty-state-copy">Chưa giao cho thành viên nào.</p>
-            ) : task.assignees.map((assignee) => (
+            ) : directAssignees.map((assignee) => (
               <div className="task-assignee-row" key={assignee.id}>
                 <span>{assignee.display_name || assignee.email}<small>{assignee.email}</small></span>
                 {canManageTask || assignee.id === user.id ? (
@@ -1390,6 +1705,18 @@ export default function GroupManagement({
               </div>
             ))}
           </div>
+          {selectedProject && selectedGroupId && !showArchivedTasks && (
+            <TaskTeamAssignments
+              groupId={selectedGroupId}
+              projectId={selectedProject.id}
+              taskId={task.id}
+              taskAssignees={task.assignees}
+              projectTeams={projectTeams}
+              userId={user.id}
+              isProjectManager={selectedProject.is_project_manager === true}
+              onRefreshTask={() => loadProject(selectedProject.id)}
+            />
+          )}
           <div className="group-action-list">
             {showArchivedTasks ? (
               canManageTask && (
@@ -1483,7 +1810,7 @@ export default function GroupManagement({
   }
 
   function renderProjectDetail() {
-    if (!selectedProject || !selectedGroupId || !groupDetail) return null
+    if (!selectedProject || !selectedGroupId) return null
     const remainingGroupMembers = members.filter(
       (member) => !projectMembers.some((projectMember) => projectMember.id === member.id),
     )
@@ -1524,8 +1851,12 @@ export default function GroupManagement({
       <main className="tasks-main">
         <header className="tasks-topbar">
           <div className="breadcrumbs">
-            <button type="button" className="breadcrumb-button" onClick={returnToGroupList}>Nhóm</button>
-            <span>›</span><strong>{groupDetail.name}</strong>
+            {groupDetail && (
+              <>
+                <button type="button" className="breadcrumb-button" onClick={returnToGroupList}>Dự án</button>
+                <span>›</span><strong>{groupDetail.name}</strong>
+              </>
+            )}
             <span>›</span>
             <button type="button" className="breadcrumb-button" onClick={returnToProjects}>Dự án</button>
             <span>›</span><strong>{selectedProject.name}</strong>
@@ -1589,9 +1920,9 @@ export default function GroupManagement({
           </div>
 
           <div className="group-tabs">
-            {(['overview', 'tasks', 'members', 'activity'] as const).map((value) => (
+            {(['overview', 'tasks', 'teams', 'members', 'activity'] as const).map((value) => (
               <button key={value} type="button" className={`group-tab${projectTab === value ? ' group-tab--active' : ''}`} onClick={() => setProjectTab(value)}>
-                {{ overview: 'Tổng quan', tasks: 'Công việc', members: 'Thành viên', activity: 'Hoạt động' }[value]}
+                {{ overview: 'Tổng quan', tasks: 'Công việc', teams: 'Project Team', members: 'Thành viên', activity: 'Hoạt động' }[value]}
               </button>
             ))}
           </div>
@@ -1601,7 +1932,7 @@ export default function GroupManagement({
               <div><span>Ngày bắt đầu</span><strong>{formatDate(selectedProject.start_date)}</strong></div>
               <div><span>Hạn hoàn thành</span><strong>{formatDateTime(selectedProject.due_at)}</strong></div>
               <div><span>Trạng thái project</span><strong>{selectedProject.status === 'completed' ? 'Hoàn thành' : 'Đang thực hiện'}</strong></div>
-              {canManageGroup && (
+              {projectCanManage && (
                 <div className="group-action-list">
                   {selectedProject.status !== 'completed' ? (
                     <button type="button" className="button button--primary" onClick={() => void confirmProjectCompletion('completed')}>Xác nhận hoàn thành</button>
@@ -1648,33 +1979,105 @@ export default function GroupManagement({
 
           {projectTab === 'members' && (
             <div className="content-card">
-              {projectCanManage && remainingGroupMembers.length > 0 && (
-                <div className="project-member-add">
-                  <select
-                    aria-label="Vai trò thành viên mới"
-                    value={newProjectMemberRole}
-                    onChange={(event) => setNewProjectMemberRole(event.target.value as 'admin' | 'member')}
-                  >
-                    <option value="member">Project Member</option>
-                    <option value="admin">Project Admin</option>
-                  </select>
-                  <select aria-label="Thêm thành viên vào project" defaultValue="" onChange={(event) => { if (event.target.value) void addProjectMember(event.target.value, newProjectMemberRole); event.target.value = '' }}>
-                    <option value="">Chọn thành viên nhóm để thêm</option>
-                    {remainingGroupMembers.map((member) => <option key={member.id} value={member.id}>{member.display_name || member.email} · {member.email}</option>)}
-                  </select>
-                </div>
+              {projectCanManage && (
+                <section className="project-access-invitations">
+                  {selectedProject.is_project_manager && (
+                    <>
+                      <h3>Mời cá nhân trực tiếp vào Project</h3>
+                      <form className="project-member-add" onSubmit={(event) => void sendProjectAccessInvitation(event)}>
+                    <input
+                      type="email"
+                      required
+                      aria-label="Email người cần mời vào Project"
+                      placeholder="email@example.com"
+                      value={projectInviteEmail}
+                      onChange={(event) => setProjectInviteEmail(event.target.value)}
+                    />
+                    <select
+                      aria-label="Vai trò người được mời"
+                      value={projectInviteRole}
+                      onChange={(event) => setProjectInviteRole(event.target.value as 'admin' | 'member')}
+                    >
+                      <option value="member">Project Member</option>
+                      <option value="admin">Project Admin</option>
+                    </select>
+                    <button className="button button--primary" type="submit" disabled={projectInviteBusy}>
+                      {projectInviteBusy ? 'Đang gửi…' : 'Mời cá nhân'}
+                    </button>
+                      </form>
+                    </>
+                  )}
+                  {selectedProject.is_project_manager && projectAccessInvitations.length > 0 && (
+                    <ul className="group-list compact-list">
+                      {projectAccessInvitations.map((invitation) => (
+                        <li key={invitation.id} className="group-list-item">
+                          <div>
+                            <strong>{invitation.display_name || invitation.email}</strong>
+                            <small>{invitation.email} · {invitation.status}</small>
+                          </div>
+                          {invitation.status === 'PENDING' && (
+                            <button type="button" className="button button--secondary button--small" disabled={projectInviteBusy} onClick={() => void cancelProjectAccessInvitation(invitation)}>
+                              Hủy lời mời
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {projectCanManage && remainingGroupMembers.length > 0 && (
+                    <div className="project-member-add project-member-add--existing">
+                      <select
+                        aria-label="Vai trò thành viên nhóm được thêm"
+                        value={newProjectMemberRole}
+                        onChange={(event) => setNewProjectMemberRole(event.target.value as 'admin' | 'member')}
+                      >
+                        <option value="member">Project Member</option>
+                        <option value="admin">Project Admin</option>
+                      </select>
+                      <select aria-label="Thêm thành viên nhóm hiện có vào project" defaultValue="" onChange={(event) => { if (event.target.value) void addProjectMember(event.target.value, newProjectMemberRole); event.target.value = '' }}>
+                        <option value="">Thêm người đã thuộc Nhóm</option>
+                        {remainingGroupMembers.map((member) => <option key={member.id} value={member.id}>{member.display_name || member.email} · {member.email}</option>)}
+                      </select>
+                    </div>
+                  )}
+                </section>
               )}
               {projectMembers.length === 0 ? <p className="empty-state-copy">Project chưa có thành viên.</p> : (
                 <ul className="group-list">
                   {projectMembers.map((member) => (
                     <li key={member.id} className="group-list-item">
-                      <div><strong>{member.display_name || member.email}</strong><small>{member.email} · {member.role === 'admin' ? 'Project Admin' : 'Member'}</small></div>
-                      {projectCanManage && <button type="button" className="button button--secondary button--small" onClick={() => void removeProjectMember(member)}>Gỡ</button>}
+                      <div><strong>{member.display_name || member.email}</strong><small>{member.email} · {member.is_project_manager ? 'Project Manager' : member.role === 'admin' ? 'Project Admin' : 'Project Member'}</small></div>
+                      {selectedProject.is_project_manager && !member.is_project_manager && (
+                        <div className="group-action-list">
+                          <select aria-label={`Vai trò của ${member.display_name || member.email}`} value={member.role} onChange={(event) => void updateProjectMemberRole(member, event.target.value as 'admin' | 'member')}>
+                            <option value="member">Project Member</option>
+                            <option value="admin">Project Admin</option>
+                          </select>
+                          <button type="button" className="button button--secondary button--small" onClick={() => void removeProjectMember(member)}>Gỡ</button>
+                        </div>
+                      )}
                     </li>
                   ))}
                 </ul>
               )}
             </div>
+          )}
+
+          {projectTab === 'teams' && (
+            <ProjectTeams
+              groupId={selectedGroupId}
+              projectId={selectedProject.id}
+              userId={user.id}
+              teams={groups.map(({ id, name, role }) => ({ id, name, role }))}
+              projectMembers={projectMembers.map(({ id, email, display_name }) => ({
+                id,
+                email,
+                display_name,
+              }))}
+              projectTasks={projectTasks.map(({ id, assignees }) => ({ id, assignees }))}
+              canManageProject={selectedProject.is_project_manager === true}
+              onRefreshTasks={() => loadProject(selectedProject.id)}
+            />
           )}
 
           {projectTab === 'activity' && (
@@ -1687,6 +2090,10 @@ export default function GroupManagement({
     )
   }
 
+  if (selectedProject) {
+    return renderProjectDetail()
+  }
+
   if (!selectedGroupId || !groupDetail) {
     return (
       <main className="tasks-main">
@@ -1697,7 +2104,7 @@ export default function GroupManagement({
             <strong>Nhóm</strong>
           </div>
           <div className="topbar-actions">
-            <button className="button button--secondary" type="button" onClick={onBackToTasks}>Quay lại Công việc của tôi</button>
+            <button className="button button--secondary" type="button" onClick={onBackToProjects}>Quay lại Dự án</button>
           </div>
         </header>
 
@@ -1774,17 +2181,13 @@ export default function GroupManagement({
     )
   }
 
-  if (selectedProject) {
-    return renderProjectDetail()
-  }
-
   return (
     <main className="tasks-main">
       <header className="tasks-topbar">
         <div className="breadcrumbs">
           <span>TaskFlow</span>
           <span>›</span>
-          <button type="button" className="breadcrumb-button" onClick={onBackToTasks}>Công việc của tôi</button>
+          <button type="button" className="breadcrumb-button" onClick={onBackToProjects}>Dự án</button>
           <span>›</span>
           <strong>{groupDetail.name}</strong>
         </div>
@@ -1942,6 +2345,126 @@ export default function GroupManagement({
                 ))}
               </div>
             )}
+            <div className="content-card project-team-section">
+              <h3>Lời mời Team tham gia Project</h3>
+              {projectTeamInvitations.length === 0 ? (
+                <p className="empty-state-copy">Team chưa nhận được lời mời tham gia Project nào.</p>
+              ) : (
+                <ul className="group-list compact-list">
+                  {projectTeamInvitations.map((invitation) => (
+                    <li key={invitation.id} className="group-list-item">
+                      <div>
+                        <strong>{invitation.project_name}</strong>
+                        <small>
+                          Gửi {formatDateTime(invitation.created_at)} · Hạn {formatDateTime(invitation.expires_at)}
+                        </small>
+                      </div>
+                      <div className="group-action-list">
+                        <span className="pill">{invitation.status}</span>
+                        {invitation.status === 'PENDING' && currentRole === 'owner' && (
+                          <>
+                            <fieldset className="project-team-member-picker">
+                              <legend>Chọn thành viên tham gia Project</legend>
+                              {(() => {
+                                const selectedIds =
+                                  projectTeamInvitationMemberIds[invitation.id] ?? [user.id]
+                                const selectableIds = members
+                                  .filter((member) => member.id !== user.id)
+                                  .map((member) => member.id)
+                                const allSelected = selectableIds.every((id) => selectedIds.includes(id))
+                                return (
+                                  <>
+                                    <div className="project-team-member-picker-header">
+                                      <span>{selectedIds.length}/{members.length} thành viên được chọn</span>
+                                      {selectableIds.length > 0 && (
+                                        <button
+                                          type="button"
+                                          className="project-team-member-select-all"
+                                          onClick={() => {
+                                            setProjectTeamInvitationMemberIds((current) => ({
+                                              ...current,
+                                              [invitation.id]: allSelected
+                                                ? [user.id]
+                                                : [...new Set([user.id, ...selectableIds])],
+                                            }))
+                                          }}
+                                        >
+                                          {allSelected ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+                                        </button>
+                                      )}
+                                    </div>
+                                    <div className="project-team-member-list">
+                                      {members.map((member) => {
+                                        const isLeader = member.id === user.id
+                                        const isSelected = selectedIds.includes(member.id)
+                                        const displayName = member.display_name || member.email
+                                        return (
+                                          <label
+                                            key={member.id}
+                                            className={`project-team-member-option${isSelected ? ' project-team-member-option--selected' : ''}`}
+                                          >
+                                            <input
+                                              type="checkbox"
+                                              checked={isSelected}
+                                              disabled={isLeader}
+                                              onChange={(event) => {
+                                                setProjectTeamInvitationMemberIds((current) => {
+                                                  const previous =
+                                                    current[invitation.id] ?? [user.id]
+                                                  const next = event.target.checked
+                                                    ? [...new Set([...previous, member.id])]
+                                                    : previous.filter((id) => id !== member.id)
+                                                  return { ...current, [invitation.id]: next }
+                                                })
+                                              }}
+                                            />
+                                            <span className="project-team-member-avatar" aria-hidden="true">
+                                              {displayName.trim().slice(0, 1).toLocaleUpperCase('vi-VN')}
+                                            </span>
+                                            <span className="project-team-member-info">
+                                              <strong>{displayName}</strong>
+                                              <small>{member.email}</small>
+                                            </span>
+                                            {isLeader ? (
+                                              <span className="project-team-member-badge">Team Leader</span>
+                                            ) : (
+                                              <span className="project-team-member-check" aria-hidden="true">
+                                                {isSelected ? '✓' : ''}
+                                              </span>
+                                            )}
+                                          </label>
+                                        )
+                                      })}
+                                    </div>
+                                  </>
+                                )
+                              })()}
+                            </fieldset>
+                            <button
+                              type="button"
+                              className="button button--primary button--small"
+                              onClick={() => void respondToProjectTeamInvitation(invitation, 'accept')}
+                            >
+                              Chấp nhận
+                            </button>
+                            <button
+                              type="button"
+                              className="button button--secondary button--small"
+                              onClick={() => void respondToProjectTeamInvitation(invitation, 'reject')}
+                            >
+                              Từ chối
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {currentRole !== 'owner' && projectTeamInvitations.some((item) => item.status === 'PENDING') && (
+                <p className="empty-state-copy">Chỉ Team Leader mới có thể phản hồi lời mời thay mặt Team.</p>
+              )}
+            </div>
           </>
         )}
 

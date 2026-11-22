@@ -11,6 +11,7 @@ import { createDashboardRouter } from './dashboard-routes.js'
 import { createVerificationEmailSender } from './email.js'
 import { createGroupRouter } from './group-routes.js'
 import { createNotificationRouter } from './notification-routes.js'
+import { createProjectRouter } from './project-routes.js'
 import { createTaskRouter } from './task-routes.js'
 
 const sessionCookieName = 'taskflow.sid'
@@ -209,6 +210,10 @@ export function createApp(options: AppOptions = {}) {
       createDashboardRouter(pool, authService, cookieOptions),
     )
     app.use(
+      '/api/projects',
+      createProjectRouter(pool, authService, cookieOptions),
+    )
+    app.use(
       '/api/groups',
       createGroupRouter(pool, authService, cookieOptions, {
         frontendOrigin,
@@ -255,7 +260,8 @@ export function createApp(options: AppOptions = {}) {
       }
 
       const errorName = error instanceof Error ? error.name : 'UnknownError'
-      console.error(`Unhandled API request error (${errorName}).`)
+      const errorMessage = error instanceof Error ? error.message : String(error)
+      console.error(`Unhandled API request error (${errorName}): ${errorMessage}`)
       response.status(500).json({
         error: 'internal_error',
         message: 'Đã xảy ra lỗi máy chủ. Vui lòng thử lại sau.',

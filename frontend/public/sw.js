@@ -1,8 +1,10 @@
 self.addEventListener('push', (event) => {
+  console.info('[TaskFlow push] received', { hasPayload: Boolean(event.data) })
   let payload = {}
   try {
     payload = event.data ? event.data.json() : {}
   } catch {
+    console.warn('[TaskFlow push] payload was not valid JSON')
     payload = { title: 'TaskFlow', body: 'Bạn có thông báo mới.' }
   }
 
@@ -13,7 +15,17 @@ self.addEventListener('push', (event) => {
     badge: '/favicon.svg',
     data: { url: typeof payload.url === 'string' ? payload.url : '/' },
   }
-  event.waitUntil(self.registration.showNotification(title, options))
+  event.waitUntil(
+    self.registration.showNotification(title, options)
+      .then(() => {
+        console.info('[TaskFlow push] showNotification succeeded')
+      })
+      .catch((error) => {
+        console.error('[TaskFlow push] showNotification failed', {
+          errorName: typeof error?.name === 'string' ? error.name : 'Error',
+        })
+      }),
+  )
 })
 
 self.addEventListener('notificationclick', (event) => {
@@ -28,6 +40,10 @@ self.addEventListener('notificationclick', (event) => {
         }
       }
       return self.clients.openWindow(url)
+    }).catch((error) => {
+      console.error('[TaskFlow push] notification click navigation failed', {
+        errorName: typeof error?.name === 'string' ? error.name : 'Error',
+      })
     }),
   )
 })

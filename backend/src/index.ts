@@ -1,6 +1,9 @@
-import 'dotenv/config'
-import { createApp } from './app.js'
+import { config } from 'dotenv'
+import { fileURLToPath } from 'node:url'
 
+config({ path: fileURLToPath(new URL('../.env', import.meta.url)) })
+
+const { createApp } = await import('./app.js')
 const app = createApp()
 const port = Number(process.env.PORT ?? 3000)
 
