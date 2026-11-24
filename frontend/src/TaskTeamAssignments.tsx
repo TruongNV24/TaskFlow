@@ -6,14 +6,14 @@ export interface ProjectTeamSummary {
   team_name: string
   responsibility: string | null
   project_team_leader_user_id: string | null
+  project_team_leader_name: string | null
+  project_team_leader_email: string | null
   joined_at: string
   left_at: string | null
 }
 
 interface TeamAssignment {
   id: string
-  task_id: string
-  project_id: string
   team_id: string
   status: 'PENDING' | 'ACCEPTED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'
   assigned_at: string
@@ -36,6 +36,14 @@ interface ProjectTeamMember {
   user_id: string
   display_name: string
   email: string
+}
+
+interface DescendantTaskWork {
+  id: string
+  title: string
+  status: 'todo' | 'in_progress' | 'done' | 'cancelled'
+  team_id: string | null
+  assignees: TaskAssignee[]
 }
 
 interface ApiError {
@@ -72,7 +80,9 @@ export default function TaskTeamAssignments({
   groupId,
   projectId,
   taskId,
+  initialAssignments,
   taskAssignees,
+  descendantTasks,
   projectTeams,
   userId,
   isProjectManager,
@@ -81,16 +91,16 @@ export default function TaskTeamAssignments({
   groupId: string
   projectId: string
   taskId: string
+  initialAssignments: TeamAssignment[]
   taskAssignees: TaskAssignee[]
+  descendantTasks: DescendantTaskWork[]
   projectTeams: ProjectTeamSummary[]
   userId: string
   isProjectManager: boolean
   onRefreshTask: () => Promise<void>
 }) {
-  const [expanded, setExpanded] = useState(false)
-  const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [assignments, setAssignments] = useState<TeamAssignment[]>([])
+  const assignments = initialAssignments
   const [selectedTeamId, setSelectedTeamId] = useState('')
   const [teamMembers, setTeamMembers] = useState<Record<string, ProjectTeamMember[]>>({})
   const [selectedAssignees, setSelectedAssignees] = useState<Record<string, string[]>>({})
@@ -108,36 +118,9 @@ export default function TaskTeamAssignments({
     !activeTeamIds.has(team.team_id),
   )
 
-  async function loadAssignments() {
-    setLoading(true)
-    setError('')
-    try {
-      const response = await fetch(
-        `/api/groups/${groupId}/projects/${projectId}/tasks/${taskId}/team-assignments`,
-        { credentials: 'include' },
-      )
-      if (!response.ok) {
-        throw new Error(await readApiError(response, 'Không thể tải Team Assignment của Task.'))
-      }
-      const result: { assignments: TeamAssignment[] } = await response.json()
-      setAssignments(result.assignments)
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Không thể tải Team Assignment của Task.')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  async function toggleExpanded() {
-    const next = !expanded
-    setExpanded(next)
-    setNotice('')
-    if (next) await loadAssignments()
-  }
-
   async function assignTaskToTeam(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (saving || loading) return
+    if (saving) return
     if (!availableTeams.some((team) => team.team_id === selectedTeamId)) {
       setError('Chọn một Project Team đang hoạt động để giao Task.')
       return
@@ -158,9 +141,8 @@ export default function TaskTeamAssignments({
       if (!response.ok) {
         throw new Error(await readApiError(response, 'Không thể giao Task cho Team.'))
       }
-      const result: { assignment: TeamAssignment } = await response.json()
-      setAssignments((current) => [result.assignment, ...current])
       setSelectedTeamId('')
+      await onRefreshTask()
       setNotice('Đã giao Task cho Team.')
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Không thể giao Task cho Team.')
@@ -173,6 +155,7 @@ export default function TaskTeamAssignments({
     assignment: TeamAssignment,
     action: 'accept' | 'reject' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED',
   ) {
+    if (saving) return
     if (action === 'reject' && !window.confirm('Từ chối nhận Task này cho Team?')) return
     if (action === 'CANCELLED' && !window.confirm('Hủy trách nhiệm của Team đối với Task này?')) return
     setSaving(true)
@@ -198,8 +181,7 @@ export default function TaskTeamAssignments({
       if (!response.ok) {
         throw new Error(await readApiError(response, 'Không thể cập nhật Team Assignment.'))
       }
-      await loadAssignments()
-      if (action !== 'reject') await onRefreshTask()
+      await onRefreshTask()
       setNotice(
         action === 'accept' ? 'Team đã tiếp nhận Task.'
           : action === 'reject' ? 'Đã từ chối Team Assignment.'
@@ -235,8 +217,16 @@ export default function TaskTeamAssignments({
   }
 
   async function assignMembers(assignment: TeamAssignment) {
-    const assigneeUserIds = selectedAssignees[assignment.team_id] ?? []
-    if (assigneeUserIds.length === 0 || saving) return
+    const selectedMemberIds = selectedAssignees[assignment.team_id] ?? []
+    if (selectedMemberIds.length === 0 || saving) return
+    const existingAssigneeIds = taskAssignees
+      .filter((assignee) =>
+        assignee.assignment_kind === 'team' &&
+        assignee.team_id === assignment.team_id &&
+        assignee.status !== 'unassigned',
+      )
+      .map((assignee) => assignee.id)
+    const assigneeUserIds = [...new Set([...existingAssigneeIds, ...selectedMemberIds])]
     setSaving(true)
     setError('')
     setNotice('')
@@ -265,17 +255,8 @@ export default function TaskTeamAssignments({
 
   return (
     <section className="task-team-assignment">
-      <button
-        type="button"
-        className="button button--secondary button--small"
-        aria-expanded={expanded}
-        onClick={() => void toggleExpanded()}
-      >
-        {expanded ? 'Ẩn Team Assignment' : 'Team Assignment'}
-      </button>
-      {expanded && (
-        <div className="task-team-assignment-panel">
-          {loading && <p className="info-message">Đang tải Team Assignment…</p>}
+      <div className="task-team-assignment-panel">
+        <h4>Phân công theo Team</h4>
           {isProjectManager && availableTeams.length > 0 && (
             <form className="project-team-toolbar" onSubmit={(event) => void assignTaskToTeam(event)}>
               <select
@@ -294,24 +275,53 @@ export default function TaskTeamAssignments({
               <button
                 type="submit"
                 className="button button--primary button--small"
-                disabled={!availableTeams.some((team) => team.team_id === selectedTeamId) || saving || loading}
+                disabled={!availableTeams.some((team) => team.team_id === selectedTeamId) || saving}
               >
                 Giao Task cho Team
               </button>
             </form>
           )}
-          {isProjectManager && !loading && availableTeams.length === 0 && (
+          {isProjectManager && availableTeams.length === 0 && (
             <p className="empty-state-copy">Không có Team phù hợp để giao Task.</p>
           )}
-          {!loading && assignments.length === 0 && (
+          {assignments.length === 0 && (
             <p className="empty-state-copy">Task chưa được giao cho Team nào.</p>
           )}
           {assignments.map((assignment) => {
             const team = teamById.get(assignment.team_id)
             const isProjectTeamLeader = team?.project_team_leader_user_id === userId
-            const teamAssignees = taskAssignees.filter((assignee) =>
-              assignee.assignment_kind === 'team' && assignee.team_id === assignment.team_id,
+            const incompleteDescendantTasks = descendantTasks.filter((task) =>
+              task.status !== 'done' && task.status !== 'cancelled',
             )
+            const teamAssignees = taskAssignees.filter((assignee) =>
+              assignee.assignment_kind === 'team' &&
+              assignee.team_id === assignment.team_id &&
+              assignee.status !== 'unassigned',
+            )
+            const incompleteTasksForMember = (userId: string) =>
+              incompleteDescendantTasks.filter((task) =>
+                task.team_id === assignment.team_id &&
+                task.assignees.some((assignee) =>
+                  assignee.id === userId &&
+                  assignee.status !== 'completed' &&
+                  assignee.status !== 'unassigned' &&
+                  (assignee.assignment_kind !== 'team' ||
+                    assignee.team_id === assignment.team_id),
+                ),
+              )
+            const memberStatus = (assignee: TaskAssignee): TaskAssignee['status'] => {
+              const outstandingTasks = incompleteTasksForMember(assignee.id)
+              if (outstandingTasks.length === 0) return 'completed'
+              if (outstandingTasks.some((task) =>
+                task.assignees.some((item) =>
+                  item.id === assignee.id && item.status === 'blocked',
+                ),
+              )) return 'blocked'
+              if (outstandingTasks.some((task) => task.status === 'in_progress')) {
+                return 'in_progress'
+              }
+              return 'assigned'
+            }
             const members = teamMembers[assignment.team_id] ?? []
             const availableMembers = members.filter((member) =>
               !teamAssignees.some((assignee) => assignee.id === member.user_id),
@@ -323,6 +333,12 @@ export default function TaskTeamAssignments({
                 <div className="project-team-heading">
                   <div>
                     <strong>{team?.team_name ?? 'Team'}</strong>
+                    <small>
+                      Team Leader chịu trách nhiệm:{' '}
+                      {team?.project_team_leader_name ||
+                        team?.project_team_leader_email ||
+                        'Chưa xác định'}
+                    </small>
                     <small>Giao {new Date(assignment.assigned_at).toLocaleString('vi-VN')}</small>
                   </div>
                   <span className={`pill task-team-status task-team-status--${assignment.status.toLowerCase()}`}>
@@ -334,8 +350,26 @@ export default function TaskTeamAssignments({
                     <strong>Team Assignee ({teamAssignees.length})</strong>
                     {teamAssignees.map((assignee) => (
                       <div className="task-assignee-row" key={`${assignment.team_id}:${assignee.id}`}>
-                        <span>{assignee.display_name || assignee.email}<small>{assignee.email}</small></span>
-                        <span className="pill">{memberStatusLabels[assignee.status]}</span>
+                        <span>
+                          {assignee.display_name || assignee.email}
+                          {assignee.id === team?.project_team_leader_user_id && (
+                            <small>Team Leader · chịu trách nhiệm chính</small>
+                          )}
+                          {assignee.id !== team?.project_team_leader_user_id && (
+                            <small>{assignee.email}</small>
+                          )}
+                        </span>
+                        <span className="pill">
+                          {memberStatusLabels[
+                            assignee.id === team?.project_team_leader_user_id
+                              ? assignment.status === 'IN_PROGRESS'
+                                ? 'in_progress'
+                                : assignment.status === 'COMPLETED'
+                                  ? 'completed'
+                                  : assignee.status
+                              : memberStatus(assignee)
+                          ]}
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -373,14 +407,44 @@ export default function TaskTeamAssignments({
                       </button>
                     )}
                     {assignment.status === 'IN_PROGRESS' && (
-                      <button
-                        type="button"
-                        className="button button--primary button--small"
-                        disabled={saving}
-                        onClick={() => void changeAssignment(assignment, 'COMPLETED')}
-                      >
-                        Hoàn thành trách nhiệm Team
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="button button--primary button--small"
+                          disabled={saving || incompleteDescendantTasks.length > 0}
+                          onClick={() => void changeAssignment(assignment, 'COMPLETED')}
+                        >
+                          {saving ? 'Đang cập nhật…' : 'Hoàn thành trách nhiệm Team'}
+                        </button>
+                        {incompleteDescendantTasks.length > 0 && (
+                          <div className="field-error" role="status">
+                            <p>Còn công việc chưa hoàn thành:</p>
+                            <ul>
+                              {incompleteDescendantTasks.map((task) => {
+                                const assignees = task.assignees
+                                  .filter((assignee) =>
+                                    assignee.status !== 'completed' &&
+                                    assignee.status !== 'unassigned',
+                                  )
+                                  .map((assignee) => assignee.display_name || assignee.email)
+                                const hasAssignments = task.assignees.some((assignee) =>
+                                  assignee.status !== 'unassigned',
+                                )
+                                return (
+                                  <li key={task.id}>
+                                    {task.title}
+                                    {assignees.length > 0
+                                      ? ` — ${assignees.join(', ')}`
+                                      : hasAssignments
+                                        ? ' — Phân công hiện tại đã hoàn thành nhưng Task vẫn còn việc chưa xong'
+                                        : ' — Chưa có thành viên được giao phần việc còn mở'}
+                                  </li>
+                                )
+                              })}
+                            </ul>
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 )}
@@ -445,8 +509,7 @@ export default function TaskTeamAssignments({
           })}
           {error && <p className="field-error" role="alert">{error}</p>}
           {notice && <p className="form-message form-message--success" role="status">{notice}</p>}
-        </div>
-      )}
+      </div>
     </section>
   )
 }

@@ -25,6 +25,8 @@ interface TaskAssignee {
 
 interface TaskSummary {
   id: string
+  title: string
+  parent_task_id: string | null
   assignees: TaskAssignee[]
 }
 
@@ -160,12 +162,36 @@ export default function TeamTaskInbox({
         <p className="empty-state-copy">Chưa có Task nào được giao cho Team này.</p>
       )}
       {!loading && assignments.map((assignment) => {
-        const task = tasks.find((item) => item.id === assignment.task_id)
-        const teamAssignees = task?.assignees.filter((assignee) =>
-          assignee.assignment_kind === 'team' && assignee.team_id === teamId,
-        ) ?? []
+        const taskIds = new Set([assignment.task_id])
+        let foundChild = true
+        while (foundChild) {
+          foundChild = false
+          for (const candidate of tasks) {
+            if (
+              candidate.parent_task_id &&
+              taskIds.has(candidate.parent_task_id) &&
+              !taskIds.has(candidate.id)
+            ) {
+              taskIds.add(candidate.id)
+              foundChild = true
+            }
+          }
+        }
+        const teamAssignees = tasks.flatMap((candidate) =>
+          taskIds.has(candidate.id)
+            ? candidate.assignees
+              .filter((assignee) =>
+                assignee.assignment_kind === 'team' && assignee.team_id === teamId,
+              )
+              .map((assignee) => ({
+                taskId: candidate.id,
+                taskTitle: candidate.title,
+                assignee,
+              }))
+            : [],
+        )
         const completedAssignees = teamAssignees.filter((assignee) =>
-          assignee.status === 'completed',
+          assignee.assignee.status === 'completed',
         ).length
         const progress = teamAssignees.length > 0
           ? Math.round((completedAssignees / teamAssignees.length) * 100)
@@ -195,9 +221,12 @@ export default function TeamTaskInbox({
               )}
               {teamAssignees.length === 0 ? (
                 <p className="empty-state-copy">Chưa phân công thành viên cho Task này.</p>
-              ) : teamAssignees.map((assignee) => (
-                <div className="task-assignee-row" key={assignee.id}>
-                  <span>{assignee.display_name || assignee.email}<small>{assignee.email}</small></span>
+              ) : teamAssignees.map(({ taskId, taskTitle, assignee }) => (
+                <div className="task-assignee-row" key={`${taskId}:${assignee.id}`}>
+                  <span>
+                    {assignee.display_name || assignee.email}
+                    <small>{assignee.email} · {taskTitle}</small>
+                  </span>
                   <span className="pill">{memberStatusLabels[assignee.status]}</span>
                 </div>
               ))}

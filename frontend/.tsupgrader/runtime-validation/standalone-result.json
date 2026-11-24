@@ -1,8 +1,8 @@
 {
-  "planHash": "c4f0d2d018eb13e1a8c8e785582fb9c8dfcb6ee214131c2f43b05bf3b224d31c",
+  "planHash": "5113a3f14200fa80e34feb51e7ac200e444925ee7b0aa4ca9cbf28d3de79a935",
   "phase": "standalone",
-  "recordedAtUtc": "2026-11-21T08:29:29.1799018Z",
-  "retryCount": 3,
+  "recordedAtUtc": "2026-11-24T05:50:41.2432022Z",
+  "retryCount": 1,
   "resetBaseline": false,
   "complete": true,
   "result": {
@@ -19,8 +19,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": 0,
-        "outputSample": "\r\n\u003E frontend@0.0.0 build\r\n\u003E tsc -b \u0026\u0026 vite build\r\n\r\n\u001B[36mvite v8.3.5 \u001B[32mbuilding client environment for production...\u001B[36m\u001B[39m\r\ntransforming...\r\n\u2713 28 modules transformed.\r\nrendering chunks...\r\ncomputing gzip size...\r\ndist/index.html                   0.44 kB \u2502 gzip:   0.28 kB\r\ndist/assets/index-Cr-6Nvlp.css   69.26 kB \u2502 gzip:  14.19 kB\r\ndist/assets/index-Cgiv3Vu1.js   392.93 kB \u2502 gzip: 104.34 kB\r\n\r\n\u001B[32m\u2713 built in 136ms\u001B[39m\r\n",
-        "durationMs": 3798
+        "outputSample": "\r\n\u003E frontend@0.0.0 build\r\n\u003E tsc -b \u0026\u0026 vite build\r\n\r\n\u001B[36mvite v8.3.5 \u001B[32mbuilding client environment for production...\u001B[36m\u001B[39m\r\ntransforming...\r\n\u2713 29 modules transformed.\r\nrendering chunks...\r\ncomputing gzip size...\r\ndist/index.html                   0.44 kB \u2502 gzip:   0.28 kB\r\ndist/assets/index-Bc1EeBhE.css   71.77 kB \u2502 gzip:  14.63 kB\r\ndist/assets/index-jiSHxo3T.js   410.44 kB \u2502 gzip: 108.76 kB\r\n\r\n\u001B[32m\u2713 built in 149ms\u001B[39m\r\n",
+        "durationMs": 4441
       },
       {
         "name": "frontend-lint",
@@ -31,8 +31,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": 0,
-        "outputSample": "\r\n\u003E frontend@0.0.0 lint\r\n\u003E oxlint\r\n\r\nsrc/GroupManagement.tsx:2123:33: warning react(immutability): This value cannot be modified help: Modifying a value returned from \u0027useState()\u0027, which should not be modified directly. Use the setter function to update instead\r\nsrc/GroupManagement.tsx:924:46: warning react(purity): Cannot call impure function during render help: \u0060Date.now\u0060 is an impure function. Calling an impure function can produce unstable results that update unpredictably when the component re-renders\r\n",
-        "durationMs": 564
+        "outputSample": "\r\n\u003E frontend@0.0.0 lint\r\n\u003E oxlint\r\n\r\nsrc/ProjectTeams.tsx:189:7: warning react(set-state-in-effect): Calling setState synchronously within an effect can trigger cascading renders help: Effects should synchronize React with external systems. Calling setState synchronously inside an effect starts another render and is usually unnecessary. Derive the value during render, initialize state directly, or update it from the event that caused the change. Use an effect only when synchronizing with an external system.\r\nsrc/GroupManagement.tsx:2738:33: warning react(immutability): This value cannot be modified help: Modifying a value returned from \u0027useState()\u0027, which should not be modified directly. Use the setter function to update instead\r\nsrc/GroupManagement.tsx:1204:46: warning react(purity): Cannot call impure function during render help: \u0060Date.now\u0060 is an impure function. Calling an impure function can produce unstable results that update unpredictably when the component re-renders\r\n",
+        "durationMs": 676
       },
       {
         "name": "backend-typecheck",
@@ -44,7 +44,7 @@
         "skippedReason": null,
         "exitCode": 0,
         "outputSample": "\r\n\u003E taskflow-backend@1.0.0 typecheck\r\n\u003E tsc --project tsconfig.json --noEmit\r\n\r\n",
-        "durationMs": 1551
+        "durationMs": 1820
       },
       {
         "name": "tests-pass",
@@ -55,8 +55,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": 0,
-        "outputSample": "\r\n\u003E taskflow-backend@1.0.0 test\r\n\u003E tsx --test test/database.test.ts test/auth.test.ts test/tasks.test.ts test/groups.test.ts test/dashboard.test.ts test/authorization.test.ts test/team-project.test.ts test/task-team.test.ts test/project-workspace.test.ts\r\n\r\n\u25B6 authentication API\r\n  \u2714 creates a session after a valid bcrypt password and returns minimal user data (127.8763ms)\r\n  \u2714 uses the same generic message for unknown email and wrong password (32.7724ms)\r\n  \u2714 rejects missing and malformed login data before authenticating (32.5177ms)\r\n  \u2714 accepts account registration requests without revealing duplicate emails (45.5089ms)\r\n  \u2714 rejects weak or incomplete registration input (11.9045ms)\r\n  \u2714 reports registration unavailable without SMTP and does not create an account (28.5714ms)\r\n  \u2714 returns a local verification link only in development when SMTP is unavailable (39.7014ms)\r\n  \u2714 activates accounts only with a valid email verification token (23.2539ms)\r\n  \u2714 returns 401 for unauthenticated current-user requests and protects APIs (46.6852ms)\r\n  \u2714 regenerates the session identifier on login and invalidates the old identifier (45.9063ms)\r\n  \u2714 destroys the session on logout and rejects its former cookie (30.9523ms)\r\n  \u2714 rejects unsafe requests without the trusted origin and sets exact credentialed CORS headers (47.0768ms)\r\n  \u2714 rate-limits repeated login attempts (16.8334ms)\r\n  \u2714 expires the session cookie and rejects an expired session (109.3866ms)\r\n  \u2714 marks production cookies Secure when HTTPS is forwarded by the trusted proxy (3021.7256ms)\r\n\u2714 authentication API (3694.2046ms)\r\n\u25B6 Authorization Core\r\n  \u2714 resolves Project Manager and Project Member through Project-wide access (0.8808ms)\r\n  \u2714 rejects Team Member that only belongs to a Team (0.1791ms)\r\n  \u2714 does not grant Project access to Team Leader (0.1563ms)\r\n  \u2714 distinguishes Team Leader and Project Team Leader (0.462ms)\r\n  \u2714 restricts Project Team Leader to its Project Team (0.3426ms)\r\n  \u2714 requires active Project Team Member for Team access (0.3653ms)\r\n  \u2714 protects Task scope for project and rejects outsiders (1.5497ms)\r\n  \u2714 preserves Personal Task owner access (0.7742ms)\r\n  \u2714 accepts active Team Assignment for Team scope (0.7908ms)\r\n\u2714 Authorization Core (7.4737ms)\r\n\u25B6 Authorization Core HTTP scope\r\n  \u2714 allows Project Member to read Project detail (21.247ms)\r\n  \u2714 allows a direct Project Member to read only that Project task list (7.8511ms)\r\n  \u2714 rejects unauthenticated Comment/Task access (5.6036ms)\r\n\u2714 Authorization Core HTTP scope (154.4178ms)\r\n\u25B6 dashboard overview API\r\n  \u2714 requires an authenticated session (11.3277ms)\r\n  \u2714 returns dashboard data scoped to the authenticated user (12.6416ms)\r\n  \u2714 rejects invalid project pagination before querying data (11.9113ms)\r\n\u2714 dashboard overview API (3178.2419ms)\r\n\u25B6 getDatabaseConfig\r\n  \u2714 builds local PostgreSQL settings without enabling SSL (4.2277ms)\r\n  \u2714 requires SSL verification when enabled (2.342ms)\r\n  \u2714 reports missing settings without exposing their values (1.6145ms)\r\n  \u2714 rejects invalid ports and SSL values (0.6312ms)\r\n\u2714 getDatabaseConfig (12.7433ms)\r\n\u25B6 checkDatabaseReadiness\r\n  \u2714 requires invitation notification schema support (1.2402ms)\r\n\u2714 checkDatabaseReadiness (1.7074ms)\r\n\u25B6 group API\r\n  \u2714 creates a group and its owner membership in one transaction (21.7208ms)\r\n  \u2714 keeps shared group tasks separate from each project task list (66.6418ms)\r\n\u2714 group API (3254.7021ms)\r\n\u25B6 group task assignment permissions\r\n  \u2714 rejects member reassignment and changes to another member task (45.3038ms)\r\n  \u2714 lets a member update only their own assignment status (17.0414ms)\r\n  \u2714 allows a Project Admin to edit a task without changing its assignments (2.7448ms)\r\n  \u2714 allows a Project Admin, but not a Project Member, to manage project assignments (42.5277ms)\r\n  \u2714 lets Project Admins manage members without allowing outsiders or duplicate access (93.9073ms)\r\n  \u2714 rejects past time fields in shared, project, and child group tasks (48.0984ms)\r\n  \u2714 allows editing a legacy project task without changing its past schedule (15.7754ms)\r\n\u2714 group task assignment permission\n\u2026[truncated]",
-        "durationMs": 11814,
+        "outputSample": "\r\n\u003E taskflow-backend@1.0.0 test\r\n\u003E tsx --test test/database.test.ts test/e2e-safety.test.ts test/auth.test.ts test/tasks.test.ts test/groups.test.ts test/dashboard.test.ts test/authorization.test.ts test/team-project.test.ts test/task-team.test.ts test/project-workspace.test.ts\r\n\r\n\u25B6 authentication API\r\n  \u2714 creates a session after a valid bcrypt password and returns minimal user data (166.04ms)\r\n  \u2714 uses the same generic message for unknown email and wrong password (28.9157ms)\r\n  \u2714 rejects missing and malformed login data before authenticating (29.1157ms)\r\n  \u2714 accepts account registration requests without revealing duplicate emails (30.6551ms)\r\n  \u2714 rejects weak or incomplete registration input (27.5585ms)\r\n  \u2714 reports registration unavailable without SMTP and does not create an account (33.3455ms)\r\n  \u2714 returns a local verification link only in development when SMTP is unavailable (56.8283ms)\r\n  \u2714 activates accounts only with a valid email verification token (23.08ms)\r\n  \u2714 returns 401 for unauthenticated current-user requests and protects APIs (51.9605ms)\r\n  \u2714 regenerates the session identifier on login and invalidates the old identifier (46.6923ms)\r\n  \u2714 destroys the session on logout and rejects its former cookie (30.2916ms)\r\n  \u2714 rejects unsafe requests without the trusted origin and sets exact credentialed CORS headers (33.0396ms)\r\n  \u2714 rate-limits repeated login attempts (30.1896ms)\r\n  \u2714 expires the session cookie and rejects an expired session (111.0759ms)\r\n  \u2714 marks production cookies Secure when HTTPS is forwarded by the trusted proxy (3017.9446ms)\r\n\u2714 authentication API (3770.2006ms)\r\n\u25B6 Authorization Core\r\n  \u2714 resolves Project Manager and Project Member through Project-wide access (2.0101ms)\r\n  \u2714 rejects Team Member that only belongs to a Team (0.445ms)\r\n  \u2714 does not grant Project access to Team Leader (0.2695ms)\r\n  \u2714 distinguishes Team Leader and Project Team Leader (0.4887ms)\r\n  \u2714 restricts Project Team Leader to its Project Team (0.3211ms)\r\n  \u2714 requires active Project Team Member for Team access (0.3311ms)\r\n  \u2714 protects Task scope for project and rejects outsiders (0.8887ms)\r\n  \u2714 preserves Personal Task owner access (0.4275ms)\r\n  \u2714 accepts active Team Assignment for Team scope (0.3848ms)\r\n\u2714 Authorization Core (8.2985ms)\r\n\u25B6 Authorization Core HTTP scope\r\n  \u2714 allows Project Member to read Project detail (28.0773ms)\r\n  \u2714 allows a direct Project Member to read only that Project task list (15.9722ms)\r\n  \u2714 rejects unauthenticated Comment/Task access (8.073ms)\r\n  \u2714 allows a Project Member without group membership to read and submit Task comments (24.7247ms)\r\n\u2714 Authorization Core HTTP scope (3310.7915ms)\r\n\u25B6 dashboard overview API\r\n  \u2714 requires an authenticated session (38.3682ms)\r\n  \u2714 returns dashboard data scoped to the authenticated user (26.1723ms)\r\n  \u2714 rejects invalid project pagination before querying data (6.1751ms)\r\n\u2714 dashboard overview API (3277.3129ms)\r\n\u25B6 getDatabaseConfig\r\n  \u2714 builds local PostgreSQL settings without enabling SSL (1.4861ms)\r\n  \u2714 requires SSL verification when enabled (1.3367ms)\r\n  \u2714 reports missing settings without exposing their values (0.8843ms)\r\n  \u2714 rejects invalid ports and SSL values (0.3422ms)\r\n\u2714 getDatabaseConfig (5.8802ms)\r\n\u25B6 checkDatabaseReadiness\r\n  \u2714 requires invitation notification schema support (0.527ms)\r\n\u2714 checkDatabaseReadiness (0.7222ms)\r\n\u25B6 verifyE2EDatabase\r\n  \u2714 accepts only the approved E2E database identity (0.458ms)\r\n  \u2714 rejects the main database and any configured database other than the approved clone (0.5648ms)\r\n\u2714 verifyE2EDatabase (1.3814ms)\r\n\u25B6 Team hierarchy trigger migration\r\n  \u2714 defines inherited Task Team scope through ancestors (82.8151ms)\r\n\u2714 Team hierarchy trigger migration (83.2079ms)\r\n\u25B6 E2E database safety guard\r\n  \u2714 blocks mutations before route handling when connected to taskflow (126.8394ms)\r\n  \u2714 checks the actual database before accepting requests to the approved clone (29.1993ms)\r\n\u2714 E2E database safety guard (166.305ms)\r\n\u25B6 group API\r\n  \u2714 creates a group and its owner membership in one transaction (42.0052ms)\r\n  \u2714 keeps shared group tasks separate from each pr\n\u2026[truncated]",
+        "durationMs": 12302,
         "testResults": {
           "testFramework": "unknown",
           "runnerDetectedFrom": "none",
@@ -76,8 +76,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": null,
-        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\n\u003Chtml lang=\u0022vi\u0022\u003E\n  \u003Chead\u003E\n    \u003Cscript type=\u0022module\u0022\u003Eimport { injectIntoGlobalHook } from \u0022/@react-refresh\u0022;\ninjectIntoGlobalHook(window);\nwindow.$RefreshReg$ = () =\u003E {};\nwindow.$RefreshSig$ = () =\u003E (type) =\u003E type;\u003C/script\u003E\n\n    \u003Cscript type=\u0022module\u0022 src=\u0022/@vite/client\u0022\u003E\u003C/script\u003E\n\n    \u003Cmeta charset=\u0022UTF-8\u0022 /\u003E\n    \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1.0\u0022 /\u003E\n    \u003Cmeta name=\u0022theme-color\u0022 content=\u0022#fbfcfa\u0022 /\u003E\n    \u003Ctitle\u003ETaskFlow\u003C/title\u003E\n  \u003C/head\u003E\n  \u003Cbody\u003E\n    \u003Cdiv id=\u0022root\u0022\u003E\u003C/div\u003E\n    \u003Cscript type=\u0022module\u0022 src=\u0022/src/main.tsx\u0022\u003E\u003C/script\u003E\n  \u003C/body\u003E\n\u003C/html\u003E\n\n--- server output ---\n\r\n\u003E frontend@0.0.0 dev\r\n\u003E vite --host 127.0.0.1 --port 5174 --strictPort\r\n\r\n\r\n  \u001B[32m\u001B[1mVITE\u001B[22m v8.3.5\u001B[39m  \u001B[2mready in \u001B[0m\u001B[1m188\u001B[22m\u001B[2m\u001B[0m ms\u001B[22m\r\n\r\n  \u001B[32m\u279C\u001B[39m  \u001B[1mLocal\u001B[22m:   \u001B[36mhttp://127.0.0.1:\u001B[1m5174\u001B[22m/\u001B[39m\r\n",
-        "durationMs": 1049
+        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\n\u003Chtml lang=\u0022vi\u0022\u003E\n  \u003Chead\u003E\n    \u003Cscript type=\u0022module\u0022\u003Eimport { injectIntoGlobalHook } from \u0022/@react-refresh\u0022;\ninjectIntoGlobalHook(window);\nwindow.$RefreshReg$ = () =\u003E {};\nwindow.$RefreshSig$ = () =\u003E (type) =\u003E type;\u003C/script\u003E\n\n    \u003Cscript type=\u0022module\u0022 src=\u0022/@vite/client\u0022\u003E\u003C/script\u003E\n\n    \u003Cmeta charset=\u0022UTF-8\u0022 /\u003E\n    \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1.0\u0022 /\u003E\n    \u003Cmeta name=\u0022theme-color\u0022 content=\u0022#fbfcfa\u0022 /\u003E\n    \u003Ctitle\u003ETaskFlow\u003C/title\u003E\n  \u003C/head\u003E\n  \u003Cbody\u003E\n    \u003Cdiv id=\u0022root\u0022\u003E\u003C/div\u003E\n    \u003Cscript type=\u0022module\u0022 src=\u0022/src/main.tsx?t=1795499366924\u0022\u003E\u003C/script\u003E\n  \u003C/body\u003E\n\u003C/html\u003E\n",
+        "durationMs": 15
       },
       {
         "name": "api-health-and-db-ready",
@@ -101,7 +101,7 @@
         "skippedReason": null,
         "exitCode": 0,
         "outputSample": "",
-        "durationMs": 99
+        "durationMs": 96
       }
     ],
     "executions": [
@@ -175,7 +175,7 @@
         "resolvedExecutable": "E:\\NodeJS\\node.EXE",
         "args": [
           "-e",
-          "Promise.all([\u0027http://localhost:3000/api/health\u0027,\u0027http://localhost:3000/api/health/db\u0027].map(async url =\u003E { const response = await fetch(url); if (response.status !== 200) process.exitCode = 1; })).catch(() =\u003E { process.exitCode = 1; })"
+          "Promise.all([\u0027http://127.0.0.1:3001/api/health\u0027,\u0027http://127.0.0.1:3001/api/health/db\u0027].map(async url =\u003E { const response = await fetch(url); if (response.status !== 200) process.exitCode = 1; })).catch(() =\u003E { process.exitCode = 1; })"
         ],
         "cwd": "E:\\TaskFlow\\backend",
         "env": {},
@@ -187,7 +187,7 @@
         "resolvedExecutable": "E:\\NodeJS\\node.EXE",
         "args": [
           "-e",
-          "fetch(\u0027http://localhost:3000/api/groups\u0027).then(response =\u003E { if (response.status !== 401) process.exitCode = 1; }).catch(() =\u003E { process.exitCode = 1; })"
+          "fetch(\u0027http://127.0.0.1:3001/api/groups\u0027).then(response =\u003E { if (response.status !== 401) process.exitCode = 1; }).catch(() =\u003E { process.exitCode = 1; })"
         ],
         "cwd": "E:\\TaskFlow\\backend",
         "env": {},

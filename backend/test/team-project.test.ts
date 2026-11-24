@@ -50,6 +50,11 @@ const users = {
     email: 'replacement@example.test',
     displayName: 'Replacement',
   },
+  inactive: {
+    id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976537',
+    email: 'inactive@example.test',
+    displayName: 'Inactive Member',
+  },
 } satisfies Record<string, AuthenticatedUser>
 
 interface State {
@@ -67,11 +72,19 @@ interface State {
     project_id: string
     team_id: string
     project_team_leader_user_id: string | null
+    left_at: string | null
   }>
   projectTeamMembers: Array<{
     project_id: string
     team_id: string
     user_id: string
+    left_at: string | null
+    joined_at: string
+  }>
+  projectAccessMemberships: Array<{
+    project_id: string
+    user_id: string
+    role: 'admin' | 'member'
     left_at: string | null
   }>
 }
@@ -126,7 +139,8 @@ function createPool(state: State): Pool {
       if (text.includes('FROM project_teams') && text.includes('FOR UPDATE')) {
         const found = state.projectTeams.find((row) =>
           row.project_id === String(values[0]) &&
-          row.team_id === String(values[1]),
+          row.team_id === String(values[1]) &&
+          row.left_at === null,
         )
         return found ? { rows: [{ project_id: found.project_id }], rowCount: 1 } : { rows: [], rowCount: 0 }
       }
@@ -167,7 +181,17 @@ function createPool(state: State): Pool {
             project_id: found.project_id,
             team_id: found.team_id,
             project_team_leader_user_id: null,
+            left_at: null,
           })
+          for (const memberId of [users.teamLeader.id, users.teamMember.id, users.projectTeamLeader.id]) {
+            state.projectTeamMembers.push({
+              project_id: found.project_id,
+              team_id: found.team_id,
+              user_id: memberId,
+              left_at: null,
+              joined_at: new Date().toISOString(),
+            })
+          }
         }
         return found ? { rows: [{ id: found.id }], rowCount: 1 } : { rows: [], rowCount: 0 }
       }
@@ -180,6 +204,48 @@ function createPool(state: State): Pool {
         const found = state.invitations.find((row) => row.id === String(values[0]))
         if (found) found.status = 'CANCELLED'
         return found ? { rows: [{ id: found.id }], rowCount: 1 } : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('FROM group_memberships') && text.includes('FOR SHARE') &&
+        text.includes("role = 'owner'")) {
+        const valid = String(values[0]) === teamId && String(values[1]) === users.teamLeader.id
+        return valid ? { rows: [{ user_id: String(values[1]) }], rowCount: 1 } : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('FROM group_memberships') && text.includes('FOR SHARE') &&
+        text.includes('JOIN users u')) {
+        const requestedIds = new Set((values[1] as string[]).map(String))
+        const activeIds = [
+          users.teamLeader.id,
+          users.teamMember.id,
+          users.projectTeamLeader.id,
+          users.replacement.id,
+          users.projectMember.id,
+        ]
+        const rows = activeIds
+          .filter((id) => requestedIds.has(id) && String(values[0]) === teamId)
+          .map((user_id) => ({ user_id }))
+        return { rows, rowCount: rows.length }
+      }
+      if (text.includes('INSERT INTO project_access_memberships')) {
+        const userIds = values[1] as string[]
+        for (const id of userIds) {
+          const found = state.projectAccessMemberships.find((row) =>
+            row.project_id === String(values[0]) && row.user_id === id,
+          )
+          if (found) {
+            if (found.left_at !== null) {
+              found.role = 'member'
+              found.left_at = null
+            }
+          } else {
+            state.projectAccessMemberships.push({
+              project_id: String(values[0]),
+              user_id: id,
+              role: 'member',
+              left_at: null,
+            })
+          }
+        }
+        return { rows: [], rowCount: userIds.length }
       }
       if (text.includes('FROM group_memberships') && text.includes('FOR SHARE')) {
         const valid =
@@ -194,13 +260,18 @@ function createPool(state: State): Pool {
         return valid ? { rows: [{ user_id: String(values[1]) }], rowCount: 1 } : { rows: [], rowCount: 0 }
       }
       if (text.includes('FROM project_team_members') && text.includes('FOR UPDATE')) {
-        const found = state.projectTeamMembers.find((row) =>
+        const requestedIds = Array.isArray(values[2])
+          ? (values[2] as string[]).map(String)
+          : [String(values[2])]
+        const rows = state.projectTeamMembers
+          .filter((row) =>
           row.project_id === String(values[0]) &&
           row.team_id === String(values[1]) &&
-          row.user_id === String(values[2]) &&
+          requestedIds.includes(row.user_id) &&
           row.left_at === null,
-        )
-        return found ? { rows: [{ user_id: found.user_id }], rowCount: 1 } : { rows: [], rowCount: 0 }
+          )
+          .map((row) => ({ user_id: row.user_id }))
+        return { rows, rowCount: rows.length }
       }
       if (text.includes('SELECT pt.project_team_leader_user_id AS leader')) {
         const project = state.projectTeams.find((row) =>
@@ -232,28 +303,41 @@ function createPool(state: State): Pool {
       if (text.includes('UPDATE project_teams') && text.includes('left_at = COALESCE')) {
         const found = state.projectTeams.find((row) =>
           row.project_id === String(values[0]) &&
-          row.team_id === String(values[1]),
+          row.team_id === String(values[1]) &&
+          row.left_at === null,
         )
-        if (found) found.project_team_leader_user_id = null
+        if (found) {
+          found.left_at = new Date().toISOString()
+          found.project_team_leader_user_id = null
+        }
         return found
           ? { rows: [{ project_id: found.project_id }], rowCount: 1 }
           : { rows: [], rowCount: 0 }
       }
       if (text.includes('INSERT INTO project_team_members')) {
-        const found = state.projectTeamMembers.find((row) =>
-          row.project_id === String(values[0]) &&
-          row.team_id === String(values[1]) &&
-          row.user_id === String(values[2]),
-        )
-        if (!found) {
-          state.projectTeamMembers.push({
-            project_id: String(values[0]),
-            team_id: String(values[1]),
-            user_id: String(values[2]),
-            left_at: null,
-          })
-        }
-        return { rows: [], rowCount: 1 }
+        const userIds = values[2] as string[]
+        const rows = userIds.map((id) => {
+          const found = state.projectTeamMembers.find((row) =>
+            row.project_id === String(values[0]) &&
+            row.team_id === String(values[1]) &&
+            row.user_id === id,
+          )
+          const joinedAt = new Date().toISOString()
+          if (found) {
+            found.left_at = null
+            found.joined_at = joinedAt
+          } else {
+            state.projectTeamMembers.push({
+              project_id: String(values[0]),
+              team_id: String(values[1]),
+              user_id: id,
+              left_at: null,
+              joined_at: joinedAt,
+            })
+          }
+          return { user_id: id, joined_at: joinedAt }
+        })
+        return { rows, rowCount: rows.length }
       }
       if (text.includes('UPDATE project_team_members') && text.includes('SET left_at = now()')) {
         const found = state.projectTeamMembers.find((row) =>
@@ -361,16 +445,46 @@ function createPool(state: State): Pool {
           }))
         return { rows, rowCount: rows.length }
       }
+      if (text.includes('participation_status')) {
+        const activeIds = [
+          users.teamLeader.id,
+          users.teamMember.id,
+          users.projectTeamLeader.id,
+          users.replacement.id,
+          users.projectMember.id,
+        ]
+        const rows = activeIds.map((userId) => {
+          const participation = state.projectTeamMembers.find((member) =>
+            member.project_id === String(values[0]) &&
+            member.team_id === String(values[1]) &&
+            member.user_id === userId,
+          )
+          const member = Object.values(users).find((candidate) => candidate.id === userId)
+          return {
+            user_id: userId,
+            display_name: member?.displayName ?? '',
+            email: member?.email ?? '',
+            joined_at: participation?.joined_at ?? null,
+            left_at: participation?.left_at ?? null,
+            participation_status: !participation
+              ? 'not_joined'
+              : participation.left_at === null
+                ? 'active'
+                : 'left',
+          }
+        })
+        return { rows, rowCount: rows.length }
+      }
       if (text.includes('FROM project_teams')) {
         const rows = state.projectTeams
-          .filter((row) => row.project_id === String(values[0]))
+          .filter((row) => row.project_id === String(values[0]) && row.left_at === null)
           .map((row) => ({
             project_id: row.project_id,
             team_id: row.team_id,
             responsibility: null,
             project_team_leader_user_id: row.project_team_leader_user_id,
             joined_at: new Date().toISOString(),
-            left_at: null,
+            left_at: row.left_at,
           }))
         return { rows, rowCount: rows.length }
       }
@@ -405,6 +519,12 @@ async function startServer(): Promise<TestServer> {
     invitations: [],
     projectTeams: [],
     projectTeamMembers: [],
+    projectAccessMemberships: [{
+      project_id: projectId,
+      user_id: users.replacement.id,
+      role: 'admin',
+      left_at: new Date().toISOString(),
+    }],
   }
   const pool = createPool(state)
   const authService: AuthService = {
@@ -540,7 +660,7 @@ describe('Team-Project APIs', () => {
     )
     assert.equal(accepted.status, 200)
     assert.equal(server.state.projectTeams.length, 1)
-    assert.equal(server.state.projectTeamMembers.length, 1)
+    assert.equal(server.state.projectTeamMembers.length, 3)
     assert.equal(server.state.projectTeamMembers[0]?.user_id, users.teamLeader.id)
   })
 
@@ -570,9 +690,44 @@ describe('Team-Project APIs', () => {
     assert.equal(otherTeamInvite.status, 403)
   })
 
-  it('adds only an active Team Member with Project access', async () => {
+  it('lets only the Group Owner atomically add active Team members and restore a former member', async () => {
     const before = server.state.projectTeamMembers.length
-    const noAccess = await requestAs(
+    const rosterResponse = await requestAs(
+      users.teamLeader.id,
+      `/api/groups/${teamId}/projects/${projectId}/teams/${teamId}/members`,
+    )
+    assert.equal(rosterResponse.status, 200)
+    const rosterResult = await rosterResponse.json() as {
+      teamRoster: Array<{ user_id: string; participation_status: string }>
+    }
+    assert.equal(
+      rosterResult.teamRoster.find((member) => member.user_id === users.replacement.id)?.participation_status,
+      'not_joined',
+    )
+
+    const notOwner = await requestAs(
+      users.teamMember.id,
+      `/api/groups/${teamId}/projects/${projectId}/teams/${teamId}/members`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: users.replacement.id }),
+      },
+    )
+    assert.equal(notOwner.status, 403)
+
+    const projectManagerIsNotGroupOwner = await requestAs(
+      users.manager.id,
+      `/api/groups/${teamId}/projects/${projectId}/teams/${teamId}/members`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: users.replacement.id }),
+      },
+    )
+    assert.equal(projectManagerIsNotGroupOwner.status, 403)
+
+    const outsideTeam = await requestAs(
       users.teamLeader.id,
       `/api/groups/${teamId}/projects/${projectId}/teams/${teamId}/members`,
       {
@@ -581,19 +736,57 @@ describe('Team-Project APIs', () => {
         body: JSON.stringify({ userId: users.outsider.id }),
       },
     )
-    assert.equal(noAccess.status, 400)
+    assert.equal(outsideTeam.status, 400)
 
-    const valid = await requestAs(
+    const inactiveAccount = await requestAs(
       users.teamLeader.id,
       `/api/groups/${teamId}/projects/${projectId}/teams/${teamId}/members`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: users.teamMember.id }),
+        body: JSON.stringify({ userId: users.inactive.id }),
       },
     )
-    assert.equal(valid.status, 201)
-    assert.equal(server.state.projectTeamMembers.length, before + 1)
+    assert.equal(inactiveAccount.status, 400)
+
+    const atomicFailure = await requestAs(
+      users.teamLeader.id,
+      `/api/groups/${teamId}/projects/${projectId}/teams/${teamId}/members`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userIds: [users.replacement.id, users.outsider.id] }),
+      },
+    )
+    assert.equal(atomicFailure.status, 400)
+    assert.equal(server.state.projectTeamMembers.length, before)
+
+    for (const addedUser of [users.replacement, users.projectMember]) {
+      const added = await requestAs(
+        users.teamLeader.id,
+        `/api/groups/${teamId}/projects/${projectId}/teams/${teamId}/members`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userIds: [addedUser.id] }),
+        },
+      )
+      assert.equal(added.status, 201)
+    }
+    assert.equal(server.state.projectTeamMembers.length, before + 2)
+    assert.deepEqual(
+      server.state.projectAccessMemberships.find((member) => member.user_id === users.replacement.id),
+      {
+        project_id: projectId,
+        user_id: users.replacement.id,
+        role: 'member',
+        left_at: null,
+      },
+    )
+    assert.equal(
+      server.state.projectAccessMemberships.find((member) => member.user_id === users.projectMember.id)?.role,
+      'member',
+    )
 
     const duplicate = await requestAs(
       users.teamLeader.id,
@@ -601,10 +794,44 @@ describe('Team-Project APIs', () => {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: users.teamMember.id }),
+        body: JSON.stringify({ userId: users.replacement.id }),
       },
     )
     assert.equal(duplicate.status, 409)
+
+    const removed = await requestAs(
+      users.teamLeader.id,
+      `/api/groups/${teamId}/projects/${projectId}/teams/${teamId}/members/${users.replacement.id}`,
+      { method: 'DELETE' },
+    )
+    assert.equal(removed.status, 204)
+    const historyResponse = await requestAs(
+      users.teamLeader.id,
+      `/api/groups/${teamId}/projects/${projectId}/teams/${teamId}/members`,
+    )
+    const historyResult = await historyResponse.json() as {
+      teamRoster: Array<{ user_id: string; participation_status: string }>
+    }
+    assert.equal(
+      historyResult.teamRoster.find((member) => member.user_id === users.replacement.id)?.participation_status,
+      'left',
+    )
+    const restored = await requestAs(
+      users.teamLeader.id,
+      `/api/groups/${teamId}/projects/${projectId}/teams/${teamId}/members`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userIds: [users.replacement.id] }),
+      },
+    )
+    assert.equal(restored.status, 201)
+    assert.equal(
+      server.state.projectTeamMembers.filter((member) =>
+        member.user_id === users.replacement.id && member.left_at === null,
+      ).length,
+      1,
+    )
   })
 
 
@@ -616,5 +843,16 @@ describe('Team-Project APIs', () => {
     )
     assert.equal(response.status, 204)
     assert.equal(server.state.projectTeams.length, 1)
+
+    const addAfterLeave = await requestAs(
+      users.teamLeader.id,
+      `/api/groups/${teamId}/projects/${projectId}/teams/${teamId}/members`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: users.replacement.id }),
+      },
+    )
+    assert.equal(addAfterLeave.status, 409)
   })
 })

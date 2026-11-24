@@ -115,8 +115,8 @@ function createAuthorizationPool(): Pool {
       }
       if (text.includes('FROM project_access_memberships')) {
         const id = String(values[1])
-        if ([users.manager.id, users.member.id].includes(id)) {
-          return { rows: [{ role: id === users.manager.id ? 'admin' : 'member' }], rowCount: 1 }
+        if (id === users.member.id) {
+          return { rows: [{ role: 'member' }], rowCount: 1 }
         }
         return { rows: [], rowCount: 0 }
       }
@@ -182,6 +182,26 @@ function createAuthorizationPool(): Pool {
           String(values[2]) === teamId
         ) {
           return { rows: [{ id: 'd17f8fa0-7f6b-4df2-85a4-bab57e976531' }], rowCount: 1 }
+        }
+      }
+      if (text.includes('SELECT project_id FROM tasks WHERE id = $1 AND group_id = $2')) {
+        return String(values[0]) === taskId && String(values[1]) === teamId
+          ? { rows: [{ project_id: projectId }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('FROM task_comments c')) {
+        return { rows: [], rowCount: 0 }
+      }
+      if (text.includes('INSERT INTO task_comments')) {
+        return {
+          rows: [{
+            id: 'c17f8fa0-7f6b-4df2-85a4-bab57e976530',
+            task_id: taskId,
+            author_user_id: users.member.id,
+            body: String(values[2]),
+            created_at: new Date().toISOString(),
+          }],
+          rowCount: 1,
         }
       }
       return { rows: [], rowCount: 0 }
@@ -334,5 +354,24 @@ describe('Authorization Core HTTP scope', () => {
   it('rejects unauthenticated Comment/Task access', async () => {
     const response = await fetch(`${server.baseUrl}/api/groups/${teamId}/tasks/${taskId}/comments`)
     assert.equal(response.status, 401)
+  })
+
+  it('allows a Project Member without group membership to read and submit Task comments', async () => {
+    const path = `/api/groups/${teamId}/tasks/${taskId}/comments`
+    const read = await fetch(`${server.baseUrl}${path}`, {
+      headers: { Cookie: server.cookie },
+    })
+    assert.equal(read.status, 200)
+
+    const submit = await fetch(`${server.baseUrl}${path}`, {
+      method: 'POST',
+      headers: {
+        Cookie: server.cookie,
+        Origin: frontendOrigin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ body: 'A project-scoped comment.' }),
+    })
+    assert.equal(submit.status, 201)
   })
 })

@@ -11,10 +11,12 @@ import type { AuthService, AuthenticatedUser } from '../src/auth.js'
 const frontendOrigin = 'http://localhost:5173'
 const projectId = 'e17f8fa0-7f6b-4df2-85a4-bab57e976531'
 const otherProjectId = 'e17f8fa0-7f6b-4df2-85a4-bab57e976532'
+const taskGroupId = 'c17f8fa0-7f6b-4df2-85a4-bab57e976530'
 const teamId = 'c17f8fa0-7f6b-4df2-85a4-bab57e976531'
 const otherTeamId = 'c17f8fa0-7f6b-4df2-85a4-bab57e976532'
 const taskId = 'f17f8fa0-7f6b-4df2-85a4-bab57e976531'
 const otherTaskId = 'f17f8fa0-7f6b-4df2-85a4-bab57e976532'
+const secondLevelTaskId = 'f17f8fa0-7f6b-4df2-85a4-bab57e976537'
 const assignmentId = 'd17f8fa0-7f6b-4df2-85a4-bab57e976531'
 const groupOwnerId = 'b17f8fa0-7f6b-4df2-85a4-bab57e976535'
 
@@ -30,8 +32,30 @@ const users = {
 
 interface State {
   assignmentStatus: 'PENDING' | 'ACCEPTED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'
+  taskStatus: 'todo' | 'in_progress' | 'done'
+  taskAssignees: Array<{
+    taskId: string
+    userId: string
+    teamId: string
+    status: 'assigned' | 'in_progress' | 'completed' | 'unassigned'
+  }>
   activeProjectTeam: boolean
+  managerGroupMember: boolean
+  rootTaskTeamLeaderId: string | null
+  incompleteDescendant: boolean
+  incompleteDescendantTasks: Array<{
+    id: string
+    title: string
+    status: string
+    assignees: Array<{
+      user_id: string
+      display_name: string
+      email: string
+      status: 'assigned' | 'in_progress' | 'completed' | 'blocked'
+    }>
+  }>
   teamAssignees: string[]
+  teamAssigneeRows: Array<{ userId: string; groupId: string; teamId: string }>
   directAssignees: string[]
   activityCount: number
   notificationCount: number
@@ -47,7 +71,10 @@ function createPool(state: State): Pool {
       if (text.startsWith('BEGIN')) {
         transactionSnapshot = {
           ...state,
+          taskAssignees: [...state.taskAssignees.map((assignee) => ({ ...assignee }))],
+          incompleteDescendantTasks: [...state.incompleteDescendantTasks],
           teamAssignees: [...state.teamAssignees],
+          teamAssigneeRows: [...state.teamAssigneeRows],
           directAssignees: [...state.directAssignees],
           notificationRecipients: [...state.notificationRecipients],
         }
@@ -64,9 +91,119 @@ function createPool(state: State): Pool {
         transactionSnapshot = null
         return { rows: [], rowCount: 1 }
       }
+      if (text.includes('WITH RECURSIVE descendants AS')) {
+        const incompleteTasks = state.incompleteDescendantTasks.filter((task) =>
+          task.status !== 'done' && task.status !== 'cancelled',
+        )
+        if (incompleteTasks.length > 0) {
+          return {
+            rows: incompleteTasks,
+            rowCount: incompleteTasks.length,
+          }
+        }
+        return state.incompleteDescendant
+          ? {
+              rows: [{
+                id: secondLevelTaskId,
+                title: 'Unfinished child',
+                status: 'in_progress',
+                assignees: [],
+              }],
+              rowCount: 1,
+            }
+          : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('UPDATE task_assignees') && text.includes("SET status = 'completed'")) {
+        const [requestedTaskId, , requestedTeamId] = values.map(String)
+        const assignees = state.taskAssignees.filter((assignee) =>
+          assignee.taskId === requestedTaskId && assignee.teamId === requestedTeamId,
+        )
+        for (const assignee of assignees) assignee.status = 'completed'
+        const activeAssignments = state.taskAssignees.filter((assignee) =>
+          assignee.taskId === requestedTaskId && assignee.status !== 'unassigned',
+        )
+        state.taskStatus = activeAssignments.every((assignee) => assignee.status === 'completed')
+          ? 'done'
+          : 'in_progress'
+        return {
+          rows: assignees.map((assignee) => ({ user_id: assignee.userId })),
+          rowCount: assignees.length,
+        }
+      }
+      if (text.includes('SELECT user_id, status') && text.includes('FROM task_assignees')) {
+        const [requestedTaskId, , requestedTeamId, excludedUserId] = values.map(String)
+        const assignees = state.taskAssignees
+          .filter((assignee) =>
+            assignee.taskId === requestedTaskId &&
+            assignee.teamId === requestedTeamId &&
+            assignee.userId !== excludedUserId &&
+            assignee.status !== 'unassigned',
+          )
+          .map(({ userId, status }) => ({ user_id: userId, status }))
+        return { rows: assignees, rowCount: assignees.length }
+      }
+      if (
+        text.includes('FROM task_assignees assignee') &&
+        text.includes('JOIN task_team_assignments tta')
+      ) {
+        return state.rootTaskTeamLeaderId
+          ? {
+              rows: [{
+                project_team_leader_user_id: state.rootTaskTeamLeaderId,
+                team_id: teamId,
+              }],
+              rowCount: 1,
+            }
+          : { rows: [], rowCount: 0 }
+      }
+      if (
+        text.includes('SELECT tta.status, tta.task_id, pt.project_team_leader_user_id')
+      ) {
+        return state.assignmentStatus === 'CANCELLED'
+          ? { rows: [], rowCount: 0 }
+          : {
+              rows: [{
+                status: state.assignmentStatus,
+                task_id: taskId,
+                project_team_leader_user_id: users.leader.id,
+                task_group_id: taskGroupId,
+              }],
+              rowCount: 1,
+            }
+      }
+      if (text.includes('SELECT tta.id, tta.status, tta.team_id')) {
+        const leaderAssignment = state.taskAssignees.some((assignee) =>
+          assignee.taskId === String(values[0]) &&
+          assignee.userId === String(values[3]) &&
+          assignee.teamId === teamId &&
+          assignee.status !== 'unassigned',
+        )
+        return leaderAssignment &&
+          String(values[3]) === users.leader.id &&
+          ['ACCEPTED', 'IN_PROGRESS', 'COMPLETED'].includes(state.assignmentStatus)
+          ? {
+              rows: [{
+                id: assignmentId,
+                status: state.assignmentStatus,
+                team_id: teamId,
+              }],
+              rowCount: 1,
+            }
+          : { rows: [], rowCount: 0 }
+      }
       if (text.includes('SELECT id FROM tasks')) {
-        const valid = String(values[0]) === taskId && String(values[1]) === projectId
-        return valid ? { rows: [{ id: taskId }], rowCount: 1 } : { rows: [], rowCount: 0 }
+        const valid = [taskId, secondLevelTaskId].includes(String(values[0])) &&
+          String(values[1]) === projectId
+        return valid
+          ? { rows: [{ id: String(values[0]) }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
+      if (text.includes('SELECT id, group_id, project_id') && text.includes('FROM tasks')) {
+        const valid = [taskId, secondLevelTaskId].includes(String(values[0])) &&
+          String(values[1]) === projectId
+        return valid
+          ? { rows: [{ id: String(values[0]), group_id: 'c17f8fa0-7f6b-4df2-85a4-bab57e976530', project_id: projectId }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
       }
       if (text.includes('accepted_invitation_id')) {
         const valid = state.activeProjectTeam &&
@@ -102,6 +239,19 @@ function createPool(state: State): Pool {
           ? { rows: [{ id: assignmentId }], rowCount: 1 }
           : { rows: [], rowCount: 0 }
       }
+      if (text.includes('WITH RECURSIVE task_scope') &&
+        text.includes('FROM task_team_assignments tta')) {
+        return ['ACCEPTED', 'IN_PROGRESS'].includes(state.assignmentStatus)
+          ? {
+              rows: [{
+                team_id: teamId,
+                task_id: taskId,
+                project_team_leader_user_id: users.leader.id,
+              }],
+              rowCount: 1,
+            }
+          : { rows: [], rowCount: 0 }
+      }
       if (text.includes('INSERT INTO task_team_assignments')) {
         if (state.failOn === 'team_assignment') {
           throw new Error('Simulated team assignment failure.')
@@ -125,6 +275,22 @@ function createPool(state: State): Pool {
         if (!state.directAssignees.includes(target)) state.directAssignees.push(target)
         return { rows: [], rowCount: 1 }
       }
+      if (text.includes('INSERT INTO task_assignees') && values[5] === 'team') {
+        const target = String(values[2])
+        if (!state.teamAssignees.includes(target)) state.teamAssignees.push(target)
+        state.teamAssigneeRows.push({
+          userId: target,
+          groupId: String(values[1]),
+          teamId: String(values[4]),
+        })
+        state.taskAssignees.push({
+          taskId: String(values[0]),
+          userId: target,
+          teamId: String(values[4]),
+          status: 'assigned',
+        })
+        return { rows: [], rowCount: 1 }
+      }
       if (text.includes('INSERT INTO activity_logs')) {
         if (state.failOn === 'activity') throw new Error('Simulated activity log failure.')
         state.activityCount += 1
@@ -146,6 +312,17 @@ function createPool(state: State): Pool {
       if (text.includes('SELECT status FROM task_team_assignments')) {
         return { rows: [{ status: state.assignmentStatus, task_id: taskId }], rowCount: 1 }
       }
+      if (text.includes('SELECT tta.task_id, t.group_id') && text.includes('FROM task_team_assignments')) {
+        return state.assignmentStatus === 'PENDING'
+          ? {
+              rows: [{
+                task_id: taskId,
+                group_id: 'c17f8fa0-7f6b-4df2-85a4-bab57e976530',
+              }],
+              rowCount: 1,
+            }
+          : { rows: [], rowCount: 0 }
+      }
       if (text.includes("SET status = 'ACCEPTED'")) {
         state.assignmentStatus = 'ACCEPTED'
         return { rows: [{ id: assignmentId }], rowCount: 1 }
@@ -162,8 +339,33 @@ function createPool(state: State): Pool {
         return { rows: [], rowCount: 0 }
       }
       if (text.includes('INSERT INTO task_assignees') && text.includes("'team'")) {
+        if (text.includes('SELECT $1::uuid, $2::uuid')) {
+          state.teamAssigneeRows.push({
+            userId: String(values[2]),
+            groupId: String(values[1]),
+            teamId: String(values[4]),
+          })
+          state.taskAssignees.push({
+            taskId: String(values[0]),
+            userId: String(values[2]),
+            teamId: String(values[4]),
+            status: 'assigned',
+          })
+          return { rows: [], rowCount: 1 }
+        }
         const target = String(values[2])
         if (!state.teamAssignees.includes(target)) state.teamAssignees.push(target)
+        state.teamAssigneeRows.push({
+          userId: target,
+          groupId: String(values[4]),
+          teamId: String(values[1]),
+        })
+        state.taskAssignees.push({
+          taskId: String(values[0]),
+          userId: target,
+          teamId: String(values[1]),
+          status: 'assigned',
+        })
         return { rows: [], rowCount: 1 }
       }
       if (text.includes('INSERT INTO task_assignees') && text.includes("'direct'")) {
@@ -171,9 +373,34 @@ function createPool(state: State): Pool {
         if (!state.directAssignees.includes(target)) state.directAssignees.push(target)
         return { rows: [], rowCount: 1 }
       }
-      if (text.includes('SET status = $4')) {
+      if (text.includes('UPDATE task_assignees') && text.includes('SET status = $4')) {
+        const assignment = state.taskAssignees.find((candidate) =>
+          candidate.taskId === String(values[0]) &&
+          candidate.userId === String(values[1]) &&
+          candidate.status !== 'unassigned',
+        )
+        if (!assignment) return { rows: [], rowCount: 0 }
+        assignment.status = String(values[3]) as typeof assignment.status
+        const activeAssignments = state.taskAssignees.filter((candidate) =>
+          candidate.taskId === assignment.taskId && candidate.status !== 'unassigned',
+        )
+        state.taskStatus = activeAssignments.every((candidate) => candidate.status === 'completed')
+          ? 'done'
+          : activeAssignments.some((candidate) => candidate.status === 'in_progress' || candidate.status === 'completed')
+            ? 'in_progress'
+            : 'todo'
+        return {
+          rows: [{
+            task_id: assignment.taskId,
+            user_id: assignment.userId,
+            status: assignment.status,
+          }],
+          rowCount: 1,
+        }
+      }
+      if (text.includes('UPDATE task_team_assignments') && text.includes('SET status = $4')) {
         state.assignmentStatus = String(values[3]) as State['assignmentStatus']
-        return { rows: [], rowCount: 1 }
+        return { rows: [{ id: assignmentId }], rowCount: 1 }
       }
       if (text.includes("SET unassigned_at = now()")) {
         state.teamAssignees = []
@@ -205,8 +432,8 @@ function createPool(state: State): Pool {
       }
       if (text.includes('SELECT role') && text.includes('FROM project_access_memberships')) {
         const id = String(values[1])
-        if ([users.manager.id, users.member.id, users.leader.id, users.directMember.id, users.teamBMember.id].includes(id)) {
-          return { rows: [{ role: id === users.manager.id ? 'admin' : 'member' }], rowCount: 1 }
+        if ([users.member.id, users.leader.id, users.directMember.id, users.teamBMember.id].includes(id)) {
+          return { rows: [{ role: 'member' }], rowCount: 1 }
         }
         return { rows: [], rowCount: 0 }
       }
@@ -216,9 +443,14 @@ function createPool(state: State): Pool {
           rowCount: 1,
         }
       }
+      if (text.includes('WITH RECURSIVE ancestor_tasks')) {
+        return ['ACCEPTED', 'IN_PROGRESS'].includes(state.assignmentStatus)
+          ? { rows: [{ team_id: teamId }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
       if (text.includes('FROM group_memberships') && text.includes('SELECT role')) {
         const userId = String(values[1])
-        return userId === users.manager.id || userId === groupOwnerId
+        return (userId === users.manager.id && state.managerGroupMember) || userId === groupOwnerId
           ? { rows: [{ role: 'owner' }], rowCount: 1 }
           : [users.leader.id, users.member.id, users.directMember.id, users.teamBMember.id].includes(userId)
             ? { rows: [{ role: 'member' }], rowCount: 1 }
@@ -229,11 +461,28 @@ function createPool(state: State): Pool {
           ? { rows: [{ team_id: teamId }], rowCount: 1 }
           : { rows: [], rowCount: 0 }
       }
+      if (text.includes('FROM task_assignees assignee') && text.includes('unassigned_at IS NULL')) {
+        const hasAssignment = state.taskAssignees.some((assignee) =>
+          assignee.taskId === String(values[0]) &&
+          assignee.userId === String(values[2]) &&
+          assignee.status !== 'unassigned',
+        )
+        return hasAssignment ? { rows: [{ '?column?': 1 }], rowCount: 1 } : { rows: [], rowCount: 0 }
+      }
       if (text.includes('FROM project_team_members')) {
         const team = String(values[1])
         const id = String(values[2])
-        if (String(values[0]) === projectId && team === teamId && id === users.leader.id) {
-          return { rows: [{ project_team_leader_user_id: users.leader.id }], rowCount: 1 }
+        if (
+          String(values[0]) === projectId &&
+          team === teamId &&
+          [users.leader.id, users.member.id].includes(id)
+        ) {
+          return {
+            rows: [{
+              project_team_leader_user_id: users.leader.id,
+            }],
+            rowCount: 1,
+          }
         }
         return { rows: [], rowCount: 0 }
       }
@@ -261,10 +510,38 @@ function createPool(state: State): Pool {
           ? { rows: [{ id: assignmentId }], rowCount: 1 }
           : { rows: [], rowCount: 0 }
       }
+      if (text.includes('UPDATE tasks')) {
+        return {
+          rows: [{
+            id: taskId,
+            title: String(values[2]),
+            status: 'todo',
+            priority: 'medium',
+            start_date: null,
+            started_at: null,
+            due_at: null,
+          }],
+          rowCount: 1,
+        }
+      }
       if (text.includes('FROM tasks') && text.includes('WHERE id = $1')) {
-        const valid = String(values[0]) === taskId
+        const valid = [taskId, secondLevelTaskId].includes(String(values[0]))
         return valid
-          ? { rows: [{ id: taskId, project_id: projectId, group_id: teamId, owner_user_id: null }], rowCount: 1 }
+          ? {
+              rows: [{
+                id: String(values[0]),
+                title: 'Team Task',
+                status: 'todo',
+                priority: 'medium',
+                start_date: null,
+                due_at: null,
+                project_id: projectId,
+                group_id: teamId,
+                owner_user_id: null,
+                parent_task_id: String(values[0]) === taskId ? null : taskId,
+              }],
+              rowCount: 1,
+            }
           : { rows: [], rowCount: 0 }
       }
       return { rows: [], rowCount: 0 }
@@ -285,8 +562,15 @@ interface TestServer {
 async function startServer(): Promise<TestServer> {
   const state: State = {
     assignmentStatus: 'CANCELLED',
+    taskStatus: 'todo',
+    taskAssignees: [],
     activeProjectTeam: true,
+    managerGroupMember: true,
+    rootTaskTeamLeaderId: null,
+    incompleteDescendant: false,
+    incompleteDescendantTasks: [],
     teamAssignees: [],
+    teamAssigneeRows: [],
     directAssignees: [],
     activityCount: 0,
     notificationCount: 0,
@@ -408,6 +692,206 @@ describe('Task Team Assignment APIs', () => {
     assert.equal(server.state.taskCreated, true)
     assert.equal(server.state.assignmentStatus, 'PENDING')
     assert.deepEqual(server.state.notificationRecipients, [users.leader.id])
+  })
+
+  it('lets a Project Team Leader assign a second-level child within the inherited Team scope', async () => {
+    server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.taskCreated = false
+    server.state.teamAssignees = []
+    server.state.teamAssigneeRows = []
+
+    const createResponse = await requestAs(
+      users.leader.id,
+      `/api/groups/${teamId}/tasks`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Second-level Team task',
+          projectId,
+          parentTaskId: secondLevelTaskId,
+          assignmentKind: 'team',
+          teamId,
+        }),
+      },
+    )
+    assert.equal(createResponse.status, 201)
+    const assignmentResponse = await requestAs(
+      users.leader.id,
+      `/api/groups/${teamId}/projects/${projectId}/tasks/${secondLevelTaskId}/team-assignees`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigneeUserIds: [users.member.id] }),
+      },
+    )
+
+    assert.equal(assignmentResponse.status, 200)
+    assert.equal(server.state.taskCreated, true)
+    assert.equal(server.state.assignmentStatus, 'IN_PROGRESS')
+    assert.deepEqual(server.state.teamAssigneeRows, [{
+      userId: users.member.id,
+      groupId: 'c17f8fa0-7f6b-4df2-85a4-bab57e976530',
+      teamId,
+    }])
+  })
+
+  it('creates a multi-level subtask assigned to an active member of the inherited Team', async () => {
+    server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.taskCreated = false
+    server.state.teamAssignees = []
+    server.state.teamAssigneeRows = []
+
+    const response = await requestAs(
+      users.leader.id,
+      `/api/groups/${teamId}/tasks`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Delegated second-level task',
+          projectId,
+          parentTaskId: secondLevelTaskId,
+          assignmentKind: 'team',
+          teamId,
+          assigneeUserIds: [users.member.id],
+        }),
+      },
+    )
+
+    assert.equal(response.status, 201)
+    assert.equal(server.state.taskCreated, true)
+    assert.equal(server.state.assignmentStatus, 'IN_PROGRESS')
+    assert.deepEqual(server.state.teamAssigneeRows, [{
+      userId: users.member.id,
+      groupId: teamId,
+      teamId,
+    }])
+  })
+
+  it('allows the Project Manager to create an inherited Team subtask without Group membership', async () => {
+    server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.managerGroupMember = false
+    server.state.taskCreated = false
+    server.state.teamAssignees = []
+    server.state.teamAssigneeRows = []
+    try {
+      const response = await requestAs(
+        users.manager.id,
+        `/api/groups/${teamId}/tasks`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: 'Manager-created Team subtask',
+            projectId,
+            parentTaskId: secondLevelTaskId,
+            assignmentKind: 'team',
+            teamId,
+            assigneeUserIds: [users.member.id],
+          }),
+        },
+      )
+
+      assert.equal(response.status, 201)
+      assert.equal(server.state.taskCreated, true)
+      assert.deepEqual(server.state.teamAssigneeRows, [{
+        userId: users.member.id,
+        groupId: teamId,
+        teamId,
+      }])
+    } finally {
+      server.state.managerGroupMember = true
+    }
+  })
+
+  it('allows a Project Team Leader with Project Member access to edit its Team Task', async () => {
+    server.state.assignmentStatus = 'IN_PROGRESS'
+    const response = await requestAs(
+      users.leader.id,
+      `/api/groups/${teamId}/tasks/${taskId}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Updated by Team Leader' }),
+      },
+    )
+
+    assert.equal(response.status, 200)
+    assert.equal((await response.json()).task.title, 'Updated by Team Leader')
+  })
+
+  it('allows the Project Manager to edit Project Tasks without Group membership', async () => {
+    server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.managerGroupMember = false
+    try {
+      const response = await requestAs(
+        users.manager.id,
+        `/api/groups/${teamId}/tasks/${taskId}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: 'Updated by Project Manager' }),
+        },
+      )
+
+      assert.equal(response.status, 200)
+      assert.equal((await response.json()).task.title, 'Updated by Project Manager')
+    } finally {
+      server.state.managerGroupMember = true
+    }
+  })
+
+  it('does not allow a Team Member to edit a Team Task', async () => {
+    server.state.assignmentStatus = 'IN_PROGRESS'
+    const response = await requestAs(
+      users.member.id,
+      `/api/groups/${teamId}/tasks/${taskId}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Unauthorized edit' }),
+      },
+    )
+
+    assert.equal(response.status, 403)
+  })
+
+  it('rejects a second-level Team child assignee from another Team', async () => {
+    server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.taskCreated = false
+    server.state.teamAssignees = []
+    server.state.teamAssigneeRows = []
+
+    const createResponse = await requestAs(
+      users.leader.id,
+      `/api/groups/${teamId}/tasks`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Invalid cross-Team child',
+          projectId,
+          parentTaskId: secondLevelTaskId,
+          assignmentKind: 'team',
+          teamId,
+        }),
+      },
+    )
+    assert.equal(createResponse.status, 201)
+    const response = await requestAs(
+      users.leader.id,
+      `/api/groups/${teamId}/projects/${projectId}/tasks/${secondLevelTaskId}/team-assignees`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigneeUserIds: [users.teamBMember.id] }),
+      },
+    )
+
+    assert.equal(response.status, 400)
+    assert.equal(server.state.taskCreated, true)
+    assert.deepEqual(server.state.teamAssigneeRows, [])
   })
 
   it('does not create a Task when no accepted active Project Team is available', async () => {
@@ -577,6 +1061,14 @@ describe('Task Team Assignment APIs', () => {
     )
     assert.equal(accepted.status, 200)
     assert.equal(server.state.assignmentStatus, 'ACCEPTED')
+    assert.deepEqual(
+      server.state.teamAssigneeRows.at(-1),
+      {
+        userId: users.leader.id,
+        groupId: 'c17f8fa0-7f6b-4df2-85a4-bab57e976530',
+        teamId,
+      },
+    )
 
     server.state.assignmentStatus = 'PENDING'
     const rejectedByMember = await requestAs(
@@ -586,6 +1078,256 @@ describe('Task Team Assignment APIs', () => {
     )
     assert.equal(rejectedByMember.status, 403)
     server.state.assignmentStatus = 'ACCEPTED'
+  })
+
+  it('starts and completes the Team Leader parent assignment with its task assignment', async () => {
+    server.state.assignmentStatus = 'ACCEPTED'
+    server.state.taskStatus = 'todo'
+    server.state.taskAssignees = [{
+      taskId,
+      userId: users.leader.id,
+      teamId,
+      status: 'assigned',
+    }]
+    const path = `/api/groups/${teamId}/projects/${projectId}/team-task-assignments/${assignmentId}/status`
+
+    const started = await requestAs(
+      users.leader.id,
+      path,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'IN_PROGRESS' }),
+      },
+    )
+    assert.equal(started.status, 200)
+    assert.equal(server.state.assignmentStatus, 'IN_PROGRESS')
+    assert.equal(server.state.taskAssignees[0].status, 'in_progress')
+    assert.equal(server.state.taskStatus, 'in_progress')
+
+    server.state.incompleteDescendant = true
+    const blockedCompletion = await requestAs(
+      users.leader.id,
+      path,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'COMPLETED' }),
+      },
+    )
+    assert.equal(blockedCompletion.status, 409)
+    assert.equal(server.state.assignmentStatus, 'IN_PROGRESS')
+    assert.equal(server.state.taskAssignees[0].status, 'in_progress')
+
+    server.state.incompleteDescendant = false
+    server.state.taskAssignees.push({
+      taskId,
+      userId: users.member.id,
+      teamId,
+      status: 'assigned',
+    })
+    server.state.incompleteDescendantTasks = [{
+      id: secondLevelTaskId,
+      title: 'Unfinished child',
+      status: 'in_progress',
+      assignees: [{
+        user_id: users.member.id,
+        display_name: users.member.displayName,
+        email: users.member.email,
+        status: 'in_progress',
+      }],
+    }]
+    const blockedByMember = await requestAs(
+      users.leader.id,
+      path,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'COMPLETED' }),
+      },
+    )
+    assert.equal(blockedByMember.status, 409)
+    const incompleteResponse = await blockedByMember.json()
+    assert.equal(incompleteResponse.error, 'incomplete_descendant_tasks')
+    assert.match(incompleteResponse.message, /Unfinished child/)
+    assert.match(incompleteResponse.message, /Project Team Member/)
+    assert.equal(server.state.assignmentStatus, 'IN_PROGRESS')
+    assert.equal(server.state.taskAssignees[0].status, 'in_progress')
+    assert.equal(server.state.taskAssignees[1].status, 'assigned')
+    server.state.incompleteDescendantTasks = [
+      {
+        id: secondLevelTaskId,
+        title: 'Completed child',
+        status: 'done',
+        assignees: [{
+          user_id: users.member.id,
+          display_name: users.member.displayName,
+          email: users.member.email,
+          status: 'completed',
+        }],
+      },
+      {
+        id: 'f17f8fa0-7f6b-4df2-85a4-bab57e976538',
+        title: 'Completed nested child',
+        status: 'done',
+        assignees: [{
+          user_id: users.member.id,
+          display_name: users.member.displayName,
+          email: users.member.email,
+          status: 'completed',
+        }],
+      },
+      {
+        id: 'f17f8fa0-7f6b-4df2-85a4-bab57e976539',
+        title: 'Cancelled child',
+        status: 'cancelled',
+        assignees: [],
+      },
+    ]
+
+    const completed = await requestAs(
+      users.leader.id,
+      path,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'COMPLETED' }),
+      },
+    )
+    assert.equal(completed.status, 200)
+    assert.equal(server.state.assignmentStatus, 'COMPLETED')
+    assert.equal(server.state.taskAssignees[0].status, 'completed')
+    assert.equal(server.state.taskAssignees[1].status, 'completed')
+    assert.equal(server.state.taskStatus, 'done')
+  })
+
+  it('updates the leader assignment before completing its Team Assignment through the assignee route', async () => {
+    server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.rootTaskTeamLeaderId = users.leader.id
+    server.state.taskAssignees = [
+      { taskId, userId: users.leader.id, teamId, status: 'in_progress' },
+      { taskId, userId: users.member.id, teamId, status: 'assigned' },
+    ]
+    const path = `/api/groups/${teamId}/tasks/${taskId}/assignees/${users.leader.id}`
+    const completeAsLeader = () => requestAs(
+      users.leader.id,
+      path,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'completed' }),
+      },
+    )
+
+    server.state.incompleteDescendantTasks = [{
+      id: secondLevelTaskId,
+      title: 'Nested work',
+      status: 'todo',
+      assignees: [{
+        user_id: users.member.id,
+        display_name: users.member.displayName,
+        email: users.member.email,
+        status: 'assigned',
+      }],
+    }]
+    const blocked = await completeAsLeader()
+    assert.equal(blocked.status, 409)
+    assert.equal((await blocked.json()).error, 'incomplete_descendant_tasks')
+    assert.equal(server.state.taskAssignees[0].status, 'in_progress')
+    assert.equal(server.state.assignmentStatus, 'IN_PROGRESS')
+
+    server.state.incompleteDescendantTasks = []
+    const completed = await completeAsLeader()
+    assert.equal(completed.status, 200)
+    assert.equal(server.state.taskAssignees[0].status, 'completed')
+    assert.equal(server.state.taskAssignees[1].status, 'completed')
+    assert.equal(server.state.assignmentStatus, 'COMPLETED')
+    server.state.rootTaskTeamLeaderId = null
+  })
+
+  it('lets a Team Member start only their own nested child assignment', async () => {
+    server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.taskStatus = 'todo'
+    server.state.taskAssignees = [{
+      taskId: secondLevelTaskId,
+      userId: users.member.id,
+      teamId,
+      status: 'assigned',
+    }]
+    const memberTaskPath = `/api/groups/${teamId}/tasks/${secondLevelTaskId}/assignees/${users.member.id}`
+    const started = await requestAs(
+      users.member.id,
+      memberTaskPath,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'in_progress' }),
+      },
+    )
+    assert.equal(started.status, 200)
+    assert.equal(server.state.taskAssignees[0].status, 'in_progress')
+    assert.equal(server.state.taskStatus, 'in_progress')
+
+    server.state.incompleteDescendant = true
+    const blockedCompletion = await requestAs(
+      users.member.id,
+      memberTaskPath,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'completed' }),
+      },
+    )
+    assert.equal(blockedCompletion.status, 409)
+    assert.equal(server.state.taskAssignees[0].status, 'in_progress')
+
+    server.state.incompleteDescendant = false
+    const completed = await requestAs(
+      users.member.id,
+      memberTaskPath,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'completed' }),
+      },
+    )
+    assert.equal(completed.status, 200)
+    assert.equal(server.state.taskAssignees[0].status, 'completed')
+
+    const unassignedMember = await requestAs(
+      users.teamBMember.id,
+      `/api/groups/${teamId}/tasks/${secondLevelTaskId}/assignees/${users.teamBMember.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'in_progress' }),
+      },
+    )
+    assert.equal(unassignedMember.status, 403)
+    assert.equal(server.state.taskAssignees[0].userId, users.member.id)
+  })
+
+  it('does not let a Team Member update an assignment on the Team Leader parent Task', async () => {
+    server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.rootTaskTeamLeaderId = users.leader.id
+    server.state.taskAssignees = [{
+      taskId,
+      userId: users.member.id,
+      teamId,
+      status: 'assigned',
+    }]
+    const response = await requestAs(
+      users.member.id,
+      `/api/groups/${teamId}/tasks/${taskId}/assignees/${users.member.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'in_progress' }),
+      },
+    )
+    assert.equal(response.status, 403)
+    assert.equal(server.state.taskAssignees[0].status, 'assigned')
+    server.state.rootTaskTeamLeaderId = null
   })
 
   it('scopes Team Inbox access to its Project Manager or Project Team Leader', async () => {
@@ -608,6 +1350,28 @@ describe('Task Team Assignment APIs', () => {
   })
 
   it('Project Team Leader assigns only valid Project Team Members', async () => {
+    const memberCannotReassign = await requestAs(
+      users.member.id,
+      `/api/groups/${teamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigneeUserIds: [users.member.id] }),
+      },
+    )
+    assert.equal(memberCannotReassign.status, 403)
+
+    const otherTeamScope = await requestAs(
+      users.leader.id,
+      `/api/groups/${otherTeamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigneeUserIds: [users.member.id] }),
+      },
+    )
+    assert.equal(otherTeamScope.status, 403)
+
     const invalid = await requestAs(
       users.leader.id,
       `/api/groups/${teamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
@@ -630,6 +1394,21 @@ describe('Task Team Assignment APIs', () => {
     )
     assert.equal(teamBMember.status, 400)
 
+    server.state.teamAssigneeRows = []
+    server.state.teamAssignees = [users.leader.id]
+    const removeLeader = await requestAs(
+      users.leader.id,
+      `/api/groups/${teamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigneeUserIds: [users.member.id] }),
+      },
+    )
+    assert.equal(removeLeader.status, 409)
+    assert.deepEqual(server.state.teamAssignees, [users.leader.id])
+
+    server.state.teamAssignees = []
     const valid = await requestAs(
       users.leader.id,
       `/api/groups/${teamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
@@ -641,6 +1420,25 @@ describe('Task Team Assignment APIs', () => {
     )
     assert.equal(valid.status, 200)
     assert.equal(server.state.teamAssignees.length, 2)
+    assert.deepEqual(
+      server.state.teamAssigneeRows.map((row) => ({
+        userId: row.userId,
+        groupId: row.groupId,
+        teamId: row.teamId,
+      })),
+      [
+        {
+          userId: users.member.id,
+          groupId: 'c17f8fa0-7f6b-4df2-85a4-bab57e976530',
+          teamId,
+        },
+        {
+          userId: users.leader.id,
+          groupId: 'c17f8fa0-7f6b-4df2-85a4-bab57e976530',
+          teamId,
+        },
+      ],
+    )
   })
 
   it('keeps direct assignment independent from Team Assignment', async () => {
@@ -742,5 +1540,42 @@ describe('Task Team Assignment APIs', () => {
     assert.equal(second.status, 409)
     assert.equal(server.state.activityCount, activityCount + 1)
     assert.equal(server.state.notificationCount, notificationCount + 1)
+  })
+
+  it('allows the Project Manager to reassign Team members without transferring Team Leader responsibility', async () => {
+    server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.managerGroupMember = false
+    server.state.teamAssignees = [users.leader.id]
+    server.state.teamAssigneeRows = []
+    try {
+      const removeLeader = await requestAs(
+        users.manager.id,
+        `/api/groups/${teamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ assigneeUserIds: [users.member.id] }),
+        },
+      )
+      assert.equal(removeLeader.status, 409)
+      assert.deepEqual(server.state.teamAssignees, [users.leader.id])
+
+      const response = await requestAs(
+        users.manager.id,
+        `/api/groups/${teamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            assigneeUserIds: [users.member.id, users.leader.id],
+          }),
+        },
+      )
+
+      assert.equal(response.status, 200)
+      assert.deepEqual(server.state.teamAssignees.sort(), [users.leader.id, users.member.id].sort())
+    } finally {
+      server.state.managerGroupMember = true
+    }
   })
 })

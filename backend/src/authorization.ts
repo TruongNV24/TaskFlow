@@ -47,6 +47,17 @@ export async function resolveProjectAccess(
   const managerId = projectRow?.project_manager_user_id ?? null
 
   if (projectRow) {
+    if (managerId === userId) {
+      return {
+        projectId,
+        userId,
+        role: 'admin',
+        isProjectManager: true,
+        source: 'project_access',
+        groupId: projectRow.group_id,
+      }
+    }
+
     const newAccess = await pool.query<{
       role: ProjectRole
     }>(

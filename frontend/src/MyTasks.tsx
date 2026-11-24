@@ -3,6 +3,7 @@ import Dashboard from './Dashboard.js'
 import GroupManagement from './GroupManagement.js'
 import NotificationCenter from './NotificationCenter.js'
 import PersonalProjects from './PersonalProjects.js'
+import { localDateTimeToTimestamp, taskScheduleValidationError } from './task-time.js'
 import './Tasks.css'
 
 interface User {
@@ -44,7 +45,11 @@ interface Task {
   created_at: string
   updated_at: string
   project_id?: string | null
+  group_id?: string | null
   parent_task_id?: string | null
+  parent_title?: string | null
+  project_name?: string | null
+  assignee_status?: 'assigned' | 'in_progress' | 'completed' | 'blocked' | null
   child_count?: number
   labels: TaskLabel[]
 }
@@ -242,6 +247,7 @@ function TaskDialog({
   onClose: () => void
   onSave: (form: TaskForm) => Promise<void>
 }) {
+  const readOnly = Boolean(task?.group_id)
   const dialogRef = useRef<HTMLDialogElement>(null)
   const titleRef = useRef<HTMLInputElement>(null)
   const [form, setForm] = useState<TaskForm>(() =>
@@ -279,7 +285,7 @@ function TaskDialog({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy) {
+    if (busy || readOnly) {
       return
     }
     const title = form.title.trim()
@@ -309,6 +315,11 @@ function TaskDialog({
       !Number.isFinite(new Date(form.dueAt).getTime())
     ) {
       setFormError('Hạn hoàn thành không hợp lệ.')
+      return
+    }
+    const scheduleError = taskScheduleValidationError(form.startDate, form.dueAt)
+    if (scheduleError) {
+      setFormError(scheduleError)
       return
     }
     if (
@@ -345,15 +356,23 @@ function TaskDialog({
       <form className="task-form" onSubmit={(event) => void submit(event)}>
         <div className="dialog-heading">
           <div>
-            <p className="section-eyebrow">{task ? 'CẬP NHẬT' : 'CÔNG VIỆC MỚI'}</p>
+            <p className="section-eyebrow">
+              {readOnly ? 'CHI TIẾT' : task ? 'CẬP NHẬT' : 'CÔNG VIỆC MỚI'}
+            </p>
             <h2 id="task-dialog-title">
-              {task ? 'Chỉnh sửa công việc' : 'Tạo công việc'}
+              {readOnly ? 'Chi tiết công việc' : task ? 'Chỉnh sửa công việc' : 'Tạo công việc'}
             </h2>
           </div>
           <button className="icon-button" type="button" onClick={close} aria-label="Đóng">
             <Icon name="close" />
           </button>
         </div>
+        {readOnly && (
+          <div className="task-context">
+            {task?.project_name && <p>Dự án: <strong>{task.project_name}</strong></p>}
+            {task?.parent_title && <p>Công việc cha: <strong>{task.parent_title}</strong></p>}
+          </div>
+        )}
         <label htmlFor="task-title">Tên công việc <span aria-hidden="true">*</span></label>
         <input
           ref={titleRef}
@@ -361,6 +380,7 @@ function TaskDialog({
           autoFocus
           maxLength={200}
           required
+          readOnly={readOnly}
           value={form.title}
           onChange={(event) => setForm({ ...form, title: event.target.value })}
           placeholder="Ví dụ: Hoàn thiện bản đề xuất"
@@ -370,6 +390,7 @@ function TaskDialog({
           id="task-description"
           rows={4}
           maxLength={5000}
+          readOnly={readOnly}
           value={form.description}
           onChange={(event) => setForm({ ...form, description: event.target.value })}
           placeholder="Thêm thông tin cần thiết cho công việc này"
@@ -380,6 +401,7 @@ function TaskDialog({
             <input
               id="task-start-date"
               type="date"
+              disabled={readOnly}
               min={originalStartDate && originalStartDate < minimumStartDate ? originalStartDate : minimumStartDate}
               value={form.startDate}
               onChange={(event) => setForm({ ...form, startDate: event.target.value })}
@@ -390,6 +412,7 @@ function TaskDialog({
             <input
               id="task-due"
               type="datetime-local"
+              disabled={readOnly}
               min={originalDueAt && originalDueAt < minimumDueAt ? originalDueAt : minimumDueAt}
               value={form.dueAt}
               onChange={(event) => setForm({ ...form, dueAt: event.target.value })}
@@ -403,7 +426,7 @@ function TaskDialog({
             </label>
             <select
               id="task-status"
-              disabled={Boolean(task?.child_count)}
+              disabled={readOnly || Boolean(task?.child_count)}
               value={form.status}
               onChange={(event) =>
                 setForm({ ...form, status: event.target.value as TaskStatus })
@@ -418,6 +441,7 @@ function TaskDialog({
             <label htmlFor="task-priority">Mức ưu tiên</label>
             <select
               id="task-priority"
+              disabled={readOnly}
               value={form.priority}
               onChange={(event) =>
                 setForm({ ...form, priority: event.target.value as TaskPriority })
@@ -429,14 +453,16 @@ function TaskDialog({
             </select>
           </div>
         </div>
-        {formError && <p className="field-error" role="alert">{formError}</p>}
+        {!readOnly && formError && <p className="field-error" role="alert">{formError}</p>}
         <div className="dialog-actions">
           <button className="button button--secondary" type="button" onClick={close} disabled={busy}>
-            Hủy
+            {readOnly ? 'Đóng' : 'Hủy'}
           </button>
-          <button className="button button--primary" type="submit" disabled={busy}>
-            {busy ? 'Đang lưu…' : task ? 'Lưu thay đổi' : 'Tạo công việc'}
-          </button>
+          {!readOnly && (
+            <button className="button button--primary" type="submit" disabled={busy}>
+              {busy ? 'Đang lưu…' : task ? 'Lưu thay đổi' : 'Tạo công việc'}
+            </button>
+          )}
         </div>
       </form>
     </dialog>
@@ -820,7 +846,7 @@ export default function MyTasks({
             status: form.status,
             priority: form.priority,
             startDate: form.startDate || null,
-            dueAt: form.dueAt ? new Date(form.dueAt).toISOString() : null,
+            dueAt: form.dueAt ? localDateTimeToTimestamp(form.dueAt) : null,
             ...(!editingTask && parentTaskToCreate
               ? { parentTaskId: parentTaskToCreate.id }
               : {}),
@@ -851,12 +877,21 @@ export default function MyTasks({
     updatingTaskIdsRef.current.add(task.id)
     setUpdatingTaskIds((current) => [...current, task.id])
     try {
-      const response = await fetch(`/api/tasks/${task.id}`, {
+      const response = await fetch(
+        task.group_id
+          ? `/api/groups/${task.group_id}/tasks/${task.id}/assignees/${user.id}`
+          : `/api/tasks/${task.id}`,
+        {
         method: 'PATCH',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: nextStatus }),
-      })
+        body: JSON.stringify({
+          status: task.group_id
+            ? nextStatus === 'done' ? 'completed' : 'in_progress'
+            : nextStatus,
+        }),
+        },
+      )
       if (!response.ok) {
         throw new Error(await readApiError(response, 'Không thể cập nhật trạng thái.'))
       }
@@ -1120,9 +1155,17 @@ export default function MyTasks({
               <div className="task-list" role="list">
                 {visibleTaskRows.map(({ task, depth }) => {
                   const temporal = getTemporalLabels(task)
+                  const assignedGroupTask = Boolean(task.group_id && task.assignee_status)
+                  const statusForAction: TaskStatus = assignedGroupTask
+                    ? task.assignee_status === 'completed'
+                      ? 'done'
+                      : task.assignee_status === 'in_progress' || task.assignee_status === 'blocked'
+                        ? 'in_progress'
+                        : 'todo'
+                    : task.status
                   return (
                     <article
-                      className={`task-row${task.status === 'done' ? ' task-row--completed' : ''}${depth ? ' task-row--nested' : ''}`}
+                      className={`task-row${statusForAction === 'done' ? ' task-row--completed' : ''}${depth ? ' task-row--nested' : ''}`}
                       style={depth ? { marginLeft: `${Math.min(depth * 24, 96)}px` } : undefined}
                       role="listitem"
                       key={task.id}
@@ -1135,7 +1178,9 @@ export default function MyTasks({
                         >
                           Khôi phục
                         </button>
-                      ) : task.child_count ? (
+                      ) : task.group_id && task.status === 'cancelled' ? (
+                        <span className="task-status-action task-status-action--derived">Đã hủy</span>
+                      ) : task.child_count && !assignedGroupTask ? (
                         <span className="task-status-action task-status-action--derived">Tự động</span>
                       ) : (
                         <button
@@ -1144,15 +1189,15 @@ export default function MyTasks({
                           disabled={updatingTaskIds.includes(task.id)}
                           onClick={() => {
                           const nextStatus =
-                            task.status === 'todo'
+                            statusForAction === 'todo'
                               ? 'in_progress'
-                              : task.status === 'in_progress'
+                              : statusForAction === 'in_progress'
                                 ? 'done'
                                 : 'todo'
                           const message =
-                            task.status === 'todo'
+                            statusForAction === 'todo'
                               ? 'Đã bắt đầu công việc.'
-                              : task.status === 'in_progress'
+                              : statusForAction === 'in_progress'
                                 ? 'Đã hoàn thành công việc.'
                                 : 'Đã mở lại công việc.'
                           void changeTaskStatus(task, nextStatus, message)
@@ -1160,9 +1205,9 @@ export default function MyTasks({
                         >
                           {updatingTaskIds.includes(task.id)
                           ? 'Đang cập nhật…'
-                          : task.status === 'todo'
+                          : statusForAction === 'todo'
                             ? 'Bắt đầu'
-                            : task.status === 'in_progress'
+                            : statusForAction === 'in_progress'
                               ? 'Hoàn thành'
                               : 'Mở lại'}
                         </button>
@@ -1174,6 +1219,8 @@ export default function MyTasks({
                         onClick={() => { setEditingTask(task); setDialogOpen(true) }}
                       >
                         <strong>{task.title}</strong>
+                        {task.project_name && <span>Dự án: {task.project_name}</span>}
+                        {task.parent_title && <span>Công việc cha: {task.parent_title}</span>}
                         {task.child_count ? (
                           <span className="task-child-count">{task.child_count} công việc con</span>
                         ) : null}
@@ -1226,29 +1273,31 @@ export default function MyTasks({
                           <><Icon name="calendar" size={15} />{formatDueDate(task.due_at)}</>
                         ) : <span className="no-due">Chưa đặt hạn</span>}
                       </span>
-                      <div className="task-menu-wrap">
-                        <details className="task-menu">
-                          <summary aria-label={`Thao tác với ${task.title}`}><Icon name="more" /></summary>
-                          <div className="task-menu-items">
-                            {!showArchived && (
-                              <>
-                                <button type="button" onClick={() => { setEditingTask(task); setParentTaskToCreate(null); setDialogOpen(true) }}>Chỉnh sửa</button>
-                                {!task.project_id && (
-                                  <button type="button" onClick={() => {
-                                    setEditingTask(null)
-                                    setParentTaskToCreate(task)
-                                    setDialogOpen(true)
-                                  }}>Thêm công việc con</button>
-                                )}
-                                <button type="button" className="task-menu-danger" onClick={() => setArchivingTask(task)}>Lưu trữ</button>
-                              </>
-                            )}
-                            {showArchived && (
-                              <button type="button" onClick={() => void restoreTask(task)}>Khôi phục</button>
-                            )}
-                          </div>
-                        </details>
-                      </div>
+                      {!task.group_id && (
+                        <div className="task-menu-wrap">
+                          <details className="task-menu">
+                            <summary aria-label={`Thao tác với ${task.title}`}><Icon name="more" /></summary>
+                            <div className="task-menu-items">
+                              {!showArchived && (
+                                <>
+                                  <button type="button" onClick={() => { setEditingTask(task); setParentTaskToCreate(null); setDialogOpen(true) }}>Chỉnh sửa</button>
+                                  {!task.project_id && (
+                                    <button type="button" onClick={() => {
+                                      setEditingTask(null)
+                                      setParentTaskToCreate(task)
+                                      setDialogOpen(true)
+                                    }}>Thêm công việc con</button>
+                                  )}
+                                  <button type="button" className="task-menu-danger" onClick={() => setArchivingTask(task)}>Lưu trữ</button>
+                                </>
+                              )}
+                              {showArchived && (
+                                <button type="button" onClick={() => void restoreTask(task)}>Khôi phục</button>
+                              )}
+                            </div>
+                          </details>
+                        </div>
+                      )}
                     </article>
                   )
                 })}

@@ -255,6 +255,21 @@ async function startTaskAuthorizationServer() {
           rowCount: activeAssignees.size,
         }
       }
+      if (text.includes('UPDATE task_assignees') && text.includes('SET status = $4')) {
+        const targetUserId = String(values[1])
+        if (!activeAssignees.has(targetUserId)) {
+          return { rows: [], rowCount: 0 }
+        }
+        assignmentStatuses.set(targetUserId, String(values[3]))
+        return {
+          rows: [{
+            task_id: String(values[0]),
+            user_id: targetUserId,
+            status: String(values[3]),
+          }],
+          rowCount: 1,
+        }
+      }
       if (text.includes('UPDATE task_assignees')) {
         activeAssignees.delete(String(values[1]))
         return { rows: [], rowCount: 1 }
@@ -339,6 +354,14 @@ async function startTaskAuthorizationServer() {
       }
       if (text.includes('FROM project_memberships') && text.includes('SELECT 1')) {
         return projectRoles.has(String(values[2]))
+          ? { rows: [{ '?column?': 1 }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
+      if (
+        text.includes('FROM task_assignees assignee') &&
+        text.includes('assignee.unassigned_at IS NULL')
+      ) {
+        return activeAssignees.has(String(values[2]))
           ? { rows: [{ '?column?': 1 }], rowCount: 1 }
           : { rows: [], rowCount: 0 }
       }
@@ -587,6 +610,35 @@ describe('group task assignment permissions', () => {
     )
     assert.equal(adminResponse.status, 200)
     assert.deepEqual([...server.activeAssignees], [targetId])
+    const directUnassignment = server.transactionQueries
+      .filter((query) => query.includes("SET unassigned_at = now(), status = 'unassigned'"))
+      .at(-1)
+    assert.ok(directUnassignment)
+    assert.match(directUnassignment, /assignment_kind <> 'team'/)
+
+    const addAssignee = await requestAs(
+      projectAdminId,
+      `/api/groups/${groupId}/tasks/${taskId}/assignees`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigneeUserIds: [targetId, invitedUser.id] }),
+      },
+    )
+    assert.equal(addAssignee.status, 200)
+    assert.deepEqual([...server.activeAssignees].sort(), [invitedUser.id, targetId].sort())
+
+    const removeOneAssignee = await requestAs(
+      projectAdminId,
+      `/api/groups/${groupId}/tasks/${taskId}/assignees`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigneeUserIds: [targetId] }),
+      },
+    )
+    assert.equal(removeOneAssignee.status, 200)
+    assert.deepEqual([...server.activeAssignees], [targetId])
 
     server.activeProjectTeamMembers.add(targetId)
     const teamMemberDirectAssignment = await requestAs(
@@ -670,11 +722,15 @@ describe('group task assignment permissions', () => {
     assert.equal(noLongerCanOpenProject.status, 403)
   })
 
-  it('rejects past time fields in shared, project, and child group tasks', async () => {
+  it('rejects past and inverted schedules in group and project tasks', async () => {
     const pastDate = new Date(Date.now() - 24 * 60 * 60 * 1000)
       .toISOString()
       .slice(0, 10)
     const pastDue = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+    const laterStartDate = new Date(Date.now() + 72 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10)
+    const earlierDueAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
     const createTask = (body: Record<string, unknown>) =>
       requestAs(user.id, `/api/groups/${groupId}/tasks`, {
         method: 'POST',
@@ -694,10 +750,23 @@ describe('group task assignment permissions', () => {
       parentTaskId: 'f17f8fa0-7f6b-4df2-85a4-bab57e976531',
       startDate: pastDate,
     })
+    const invertedShared = await createTask({
+      title: 'Inverted shared task',
+      startDate: laterStartDate,
+      dueAt: earlierDueAt,
+    })
+    const invertedProject = await createTask({
+      title: 'Inverted project task',
+      projectId: projectAId,
+      startDate: laterStartDate,
+      dueAt: earlierDueAt,
+    })
 
     assert.equal(shared.status, 400)
     assert.equal(project.status, 400)
     assert.equal(child.status, 400)
+    assert.equal(invertedShared.status, 400)
+    assert.equal(invertedProject.status, 400)
   })
 
   it('allows editing a legacy project task without changing its past schedule', async () => {

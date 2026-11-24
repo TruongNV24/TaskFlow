@@ -292,7 +292,13 @@ describe('personal task API', () => {
     assert.equal(listQuery.values[5], 10)
     assert.equal(listQuery.values[6], 10)
     assert.match(listQuery.text, /task\.due_at < now\(\)/)
-    assert.match(listQuery.text, /task\.status NOT IN \('done', 'cancelled'\)/)
+    assert.match(listQuery.text, /END NOT IN \('done', 'cancelled'\)/)
+    assert.match(listQuery.text, /JOIN project_access_memberships access/)
+    assert.match(listQuery.text, /assignment\.assignment_kind = 'team'/)
+    assert.match(listQuery.text, /assignment\.team_id/)
+    assert.match(listQuery.text, /member\.left_at IS NULL/)
+    assert.match(listQuery.text, /task\.parent_task_id IS NOT NULL/)
+    assert.match(listQuery.text, /team\.project_team_leader_user_id = assignment\.user_id/)
   })
 
   it('lists archived personal tasks only when requested', async () => {
@@ -506,16 +512,24 @@ describe('personal task API', () => {
         Origin: frontendOrigin,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ startDate: futureStartDate }),
+      body: JSON.stringify({
+        startDate: futureStartDate,
+        dueAt: futureDueAt,
+      }),
     })
-    assert.equal(update.status, 200)
+    assert.equal(update.status, 200, await update.text())
 
     const query = server.queries
       .slice()
       .reverse()
       .find((entry) => entry.text.includes('start_date = $3::date'))
     assert.ok(query)
-    assert.deepEqual(query.values, [ownTaskId, user.id, futureStartDate])
+    assert.deepEqual(query.values, [
+      ownTaskId,
+      user.id,
+      futureStartDate,
+      futureDueAt,
+    ])
     assert.match(query.text, /owner_user_id = \$2/)
 
     const clear = await fetch(`${server.baseUrl}/api/tasks/${ownTaskId}`, {
@@ -552,8 +566,12 @@ describe('personal task API', () => {
     assert.equal(response.status, 200)
   })
 
-  it('rejects past start dates and due times for personal and project task creation', async () => {
+  it('rejects past and inverted schedules for personal and project task creation', async () => {
     const queryCount = server.queries.length
+    const laterStartDate = new Date(Date.now() + 72 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10)
+    const earlierDueAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
     const personalStart = await fetch(`${server.baseUrl}/api/tasks`, {
       method: 'POST',
       headers: {
@@ -572,6 +590,19 @@ describe('personal task API', () => {
       },
       body: JSON.stringify({ title: 'Past due', dueAt: pastDueAt }),
     })
+    const invertedPersonal = await fetch(`${server.baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: {
+        Cookie: server.cookie,
+        Origin: frontendOrigin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        title: 'Inverted personal schedule',
+        startDate: laterStartDate,
+        dueAt: earlierDueAt,
+      }),
+    })
     const projectChild = await fetch(
       `${server.baseUrl}/api/tasks/projects/${ownProjectId}/tasks`,
       {
@@ -588,11 +619,78 @@ describe('personal task API', () => {
         }),
       },
     )
+    const invertedProjectChild = await fetch(
+      `${server.baseUrl}/api/tasks/projects/${ownProjectId}/tasks`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: server.cookie,
+          Origin: frontendOrigin,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Inverted project child',
+          startDate: laterStartDate,
+          dueAt: earlierDueAt,
+          parentTaskId: projectParentTaskId,
+        }),
+      },
+    )
 
     assert.equal(personalStart.status, 400)
     assert.equal(personalDue.status, 400)
     assert.equal(projectChild.status, 400)
+    assert.equal(invertedPersonal.status, 400)
+    assert.equal((await invertedPersonal.json()).error, 'invalid_task_time')
+    assert.equal(invertedProjectChild.status, 400)
     assert.equal(server.queries.length, queryCount)
+  })
+
+  it('rejects edits that change a task to an inverted schedule', async () => {
+    const laterStartDate = new Date(Date.now() + 72 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10)
+    const response = await fetch(`${server.baseUrl}/api/tasks/${ownTaskId}`, {
+      method: 'PATCH',
+      headers: {
+        Cookie: server.cookie,
+        Origin: frontendOrigin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        startDate: laterStartDate,
+        dueAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
+      }),
+    })
+
+    assert.equal(response.status, 400)
+    assert.equal((await response.json()).error, 'invalid_task_time')
+  })
+
+  it('accepts a due time on the same local calendar date with a UTC offset', async () => {
+    const dueAt = '2026-11-30T00:15:00+07:00'
+    const response = await fetch(`${server.baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: {
+        Cookie: server.cookie,
+        Origin: frontendOrigin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        title: 'Same local-day schedule',
+        startDate: '2026-11-30',
+        dueAt,
+      }),
+    })
+
+    assert.equal(response.status, 201)
+    const insert = server.queries
+      .slice()
+      .reverse()
+      .find((query) => query.text.includes('INSERT INTO tasks'))
+    assert.ok(insert)
+    assert.equal(insert.values[4], '2026-11-30')
+    assert.equal(insert.values[5], dueAt)
   })
 
   it('allows editing a task title when the submitted status matches its derived status', async () => {

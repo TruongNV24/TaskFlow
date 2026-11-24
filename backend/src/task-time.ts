@@ -66,9 +66,32 @@ export function taskTimeValidationError(
   existing: ExistingTaskTime = {},
   now = new Date(),
 ): string | null {
+  const existingStartDate = dateOnlyValue(existing.start_date)
+  const effectiveStartDate =
+    input.startDate === undefined ? existingStartDate : input.startDate
+  const effectiveDueAt =
+    input.dueAt === undefined ? existing.due_at : input.dueAt
+  const effectiveDueDate = dateOnlyValue(effectiveDueAt)
+  const scheduleChanged =
+    (input.startDate !== undefined && input.startDate !== existingStartDate) ||
+    (input.dueAt !== undefined &&
+      timestampMinute(input.dueAt) !== timestampMinute(existing.due_at))
+  const hasExistingSchedule =
+    (existing.start_date !== undefined && existing.start_date !== null) ||
+    (existing.due_at !== undefined && existing.due_at !== null)
+
+  if (
+    (!hasExistingSchedule || scheduleChanged) &&
+    effectiveStartDate &&
+    effectiveDueDate &&
+    effectiveStartDate > effectiveDueDate
+  ) {
+    return 'Ngày bắt đầu dự kiến không được sau hạn hoàn thành.'
+  }
+
   if (
     input.startDate &&
-    input.startDate !== dateOnlyValue(existing.start_date) &&
+    input.startDate !== existingStartDate &&
     input.startDate < now.toISOString().slice(0, 10)
   ) {
     return 'Ngày bắt đầu dự kiến không được nằm trong quá khứ.'

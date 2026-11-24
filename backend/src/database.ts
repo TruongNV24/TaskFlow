@@ -1,5 +1,8 @@
 import { Pool, type PoolConfig } from 'pg'
 
+export const E2E_DATABASE_NAME = 'taskflow_migration_test_20261120'
+const productionDatabaseName = 'taskflow'
+
 export type DatabaseEnvironment = Record<string, string | undefined>
 
 export function getDatabaseConfig(
@@ -59,6 +62,41 @@ export function getDatabasePool(): Pool {
   }
 
   return pool
+}
+
+export async function getCurrentDatabaseName(pool: Pool): Promise<string> {
+  const result = await pool.query<{ database_name: string }>(
+    'SELECT current_database() AS database_name',
+  )
+  const databaseName = result.rows[0]?.database_name
+  if (!databaseName) {
+    throw new Error('PostgreSQL did not return the connected database name.')
+  }
+  return databaseName
+}
+
+export function isApprovedE2EDatabaseName(databaseName: string): boolean {
+  return databaseName !== productionDatabaseName &&
+    databaseName === E2E_DATABASE_NAME
+}
+
+export async function verifyE2EDatabase(
+  pool: Pool,
+  configuredDatabaseName: string | undefined,
+): Promise<string> {
+  if (configuredDatabaseName !== E2E_DATABASE_NAME) {
+    throw new Error(
+      `E2E startup requires DB_NAME=${E2E_DATABASE_NAME}.`,
+    )
+  }
+
+  const actualDatabaseName = await getCurrentDatabaseName(pool)
+  if (!isApprovedE2EDatabaseName(actualDatabaseName)) {
+    throw new Error(
+      `E2E database guard blocked startup: expected ${E2E_DATABASE_NAME}, connected to ${actualDatabaseName}.`,
+    )
+  }
+  return actualDatabaseName
 }
 
 export async function checkDatabaseReadiness(

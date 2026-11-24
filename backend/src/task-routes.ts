@@ -32,7 +32,11 @@ interface TaskRow {
   created_at: Date | string
   updated_at: Date | string
   project_id?: string | null
+  group_id?: string | null
   parent_task_id?: string | null
+  parent_title?: string | null
+  project_name?: string | null
+  assignee_status?: 'assigned' | 'in_progress' | 'completed' | 'blocked' | null
   child_count?: number
   labels: Array<{ id: string; name: string; color: string | null }>
   total_count?: string
@@ -125,7 +129,7 @@ function parseTaskInput(
     }
     input.dueAt =
       typeof body.dueAt === 'string'
-        ? new Date(body.dueAt).toISOString()
+        ? body.dueAt
         : null
   }
 
@@ -253,12 +257,12 @@ function asyncRoute(
   }
 }
 
-const taskSelect = `
+const taskSelect = (statusExpression = 'task.status') => `
   SELECT
     task.id,
     task.title,
     task.description,
-    task.status,
+    ${statusExpression} AS status,
     task.priority,
     task.start_date,
     task.started_at,
@@ -267,7 +271,10 @@ const taskSelect = `
     task.created_at,
     task.updated_at,
     task.project_id,
+    task.group_id,
     task.parent_task_id,
+    (SELECT parent.title FROM tasks parent WHERE parent.id = task.parent_task_id) AS parent_title,
+    (SELECT project.name FROM projects project WHERE project.id = task.project_id) AS project_name,
     (SELECT count(*)::integer FROM tasks child
      WHERE child.parent_task_id = task.id AND child.archived_at IS NULL) AS child_count,
     COALESCE((
@@ -808,14 +815,101 @@ export function createTaskRouter(
         return
       }
 
+      const assigneeStatusExpression = `(
+        SELECT CASE
+          WHEN task.parent_task_id IS NULL
+            AND assignment.assignment_kind = 'team'
+            AND EXISTS (
+              SELECT 1
+              FROM task_team_assignments tta
+              JOIN project_teams team
+                ON team.project_id = tta.project_id
+               AND team.team_id = tta.team_id
+               AND team.left_at IS NULL
+              WHERE tta.task_id = task.id
+                AND tta.project_id = task.project_id
+                AND tta.team_id = assignment.team_id
+                AND tta.status IN ('ACCEPTED', 'IN_PROGRESS', 'COMPLETED')
+                AND tta.released_at IS NULL
+                AND team.project_team_leader_user_id = assignment.user_id
+            )
+          THEN CASE
+            WHEN EXISTS (
+              SELECT 1
+              FROM task_team_assignments tta
+              WHERE tta.task_id = task.id
+                AND tta.project_id = task.project_id
+                AND tta.team_id = assignment.team_id
+                AND tta.status = 'IN_PROGRESS'
+                AND tta.released_at IS NULL
+            ) THEN 'in_progress'
+            WHEN EXISTS (
+              SELECT 1
+              FROM task_team_assignments tta
+              WHERE tta.task_id = task.id
+                AND tta.project_id = task.project_id
+                AND tta.team_id = assignment.team_id
+                AND tta.status = 'COMPLETED'
+                AND tta.released_at IS NULL
+            ) THEN 'completed'
+            ELSE assignment.status
+          END
+          ELSE assignment.status
+        END
+        FROM task_assignees assignment
+        WHERE assignment.task_id = task.id
+          AND assignment.user_id = $1
+          AND assignment.unassigned_at IS NULL
+        LIMIT 1
+      )`
+      const taskStatusExpression = `CASE
+        WHEN task.group_id IS NULL THEN task.status
+        WHEN task.status = 'cancelled' THEN task.status
+        WHEN ${assigneeStatusExpression} = 'completed' THEN 'done'
+        WHEN ${assigneeStatusExpression} IN ('in_progress', 'blocked') THEN 'in_progress'
+        WHEN ${assigneeStatusExpression} = 'assigned' THEN 'todo'
+        ELSE task.status
+      END`
+      const activeProjectAssignmentPredicate = `EXISTS (
+        SELECT 1
+        FROM task_assignees assignment
+        JOIN project_access_memberships access
+          ON access.project_id = task.project_id
+         AND access.user_id = assignment.user_id
+         AND access.left_at IS NULL
+        WHERE assignment.task_id = task.id
+          AND assignment.user_id = $1
+          AND assignment.unassigned_at IS NULL
+          AND (
+            (assignment.assignment_kind IN ('legacy', 'direct')
+              AND assignment.team_id IS NULL)
+            OR (assignment.assignment_kind = 'team'
+              AND EXISTS (
+                SELECT 1
+                FROM project_team_members member
+                JOIN project_teams team
+                  ON team.project_id = member.project_id
+                 AND team.team_id = member.team_id
+                 AND team.left_at IS NULL
+                WHERE member.project_id = task.project_id
+                  AND member.team_id = assignment.team_id
+                  AND member.user_id = assignment.user_id
+                  AND member.left_at IS NULL
+                  AND (
+                    task.parent_task_id IS NOT NULL
+                    OR team.project_team_leader_user_id = assignment.user_id
+                  )
+              ))
+          )
+      )`
       const viewFilter = {
         today: `AND task.due_at >= $${searchIndex + 1}::timestamptz
                AND task.due_at < $${searchIndex + 2}::timestamptz`,
-        upcoming: `AND task.status NOT IN ('done', 'cancelled')
+        upcoming: `AND ${taskStatusExpression} NOT IN ('done', 'cancelled')
                    AND task.due_at >= now()`,
-        overdue: `AND task.status NOT IN ('done', 'cancelled')
+        overdue: `AND ${taskStatusExpression} NOT IN ('done', 'cancelled')
                   AND task.due_at < now()`,
-        completed: `AND task.status = 'done'`,
+        completed: `AND ${taskStatusExpression} = 'done'`,
         all: '',
       }[view as TaskView]
       const orderBy = {
@@ -837,12 +931,22 @@ export function createTaskRouter(
       const limitIndex = values.length + 1
       values.push(pageSizeValue, (pageValue - 1) * pageSizeValue)
       const whereClause = `
-         task.owner_user_id = $1
-         AND task.group_id IS NULL
-         AND task.project_id IS NULL
-         AND (($${archivedIndex}::boolean AND task.archived_at IS NOT NULL)
-           OR (NOT $${archivedIndex}::boolean AND task.archived_at IS NULL))
-         AND ($2::text IS NULL OR task.status = $2)
+         (
+           (
+             task.owner_user_id = $1
+             AND task.group_id IS NULL
+             AND task.project_id IS NULL
+             AND (($${archivedIndex}::boolean AND task.archived_at IS NOT NULL)
+               OR (NOT $${archivedIndex}::boolean AND task.archived_at IS NULL))
+           )
+           OR (
+             task.project_id IS NOT NULL
+             AND task.group_id IS NOT NULL
+             AND task.archived_at IS NULL
+             AND ${activeProjectAssignmentPredicate}
+           )
+         )
+         AND (${taskStatusExpression} = $2::text OR $2::text IS NULL)
          AND ($3::text IS NULL OR task.priority = $3)
          AND ($${searchIndex}::text IS NULL OR (
            task.title ILIKE $${searchIndex} ESCAPE '\\'
@@ -853,7 +957,8 @@ export function createTaskRouter(
       const [listResult, countResult, statsResult] =
         await Promise.all([
           pool.query<TaskRow>(
-            `${taskSelect}
+            `${taskSelect(taskStatusExpression)},
+             ${assigneeStatusExpression} AS assignee_status
              FROM tasks task
              WHERE ${whereClause}
              ORDER BY ${orderBy}
@@ -875,15 +980,19 @@ export function createTaskRouter(
           }>(
             `SELECT
                count(*) AS total,
-               count(*) FILTER (WHERE status = 'todo') AS todo,
-               count(*) FILTER (WHERE status = 'in_progress') AS in_progress,
-               count(*) FILTER (WHERE status = 'done') AS done
-             FROM tasks
-             WHERE owner_user_id = $1
-               AND group_id IS NULL
-                 AND project_id IS NULL
-                 AND (($2::boolean AND archived_at IS NOT NULL)
-                   OR (NOT $2::boolean AND archived_at IS NULL))`,
+               count(*) FILTER (WHERE ${taskStatusExpression} = 'todo') AS todo,
+               count(*) FILTER (WHERE ${taskStatusExpression} = 'in_progress') AS in_progress,
+               count(*) FILTER (WHERE ${taskStatusExpression} = 'done') AS done
+             FROM tasks task
+             WHERE (
+               (task.owner_user_id = $1 AND task.group_id IS NULL
+                 AND task.project_id IS NULL
+                 AND (($2::boolean AND task.archived_at IS NOT NULL)
+                   OR (NOT $2::boolean AND task.archived_at IS NULL)))
+               OR (task.project_id IS NOT NULL AND task.group_id IS NOT NULL
+                 AND task.archived_at IS NULL
+                 AND ${activeProjectAssignmentPredicate})
+             )`,
             [ownerId, archived],
           ),
         ])
@@ -925,7 +1034,7 @@ export function createTaskRouter(
       }
 
       const result = await pool.query<TaskRow>(
-        `${taskSelect}
+        `${taskSelect()}
          FROM tasks task
          WHERE task.id = $1
            AND task.owner_user_id = $2

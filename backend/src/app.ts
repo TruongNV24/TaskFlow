@@ -6,7 +6,12 @@ import type { Store } from 'express-session'
 import type { Pool } from 'pg'
 import { createAuthRouter } from './auth-routes.js'
 import { createAuthService, type AuthService } from './auth.js'
-import { checkDatabaseReadiness, getDatabasePool } from './database.js'
+import {
+  checkDatabaseReadiness,
+  getCurrentDatabaseName,
+  getDatabasePool,
+  isApprovedE2EDatabaseName,
+} from './database.js'
 import { createDashboardRouter } from './dashboard-routes.js'
 import { createVerificationEmailSender } from './email.js'
 import { createGroupRouter } from './group-routes.js'
@@ -97,6 +102,10 @@ export function createApp(options: AppOptions = {}) {
   const pool =
     options.pool ??
     (options.authService && options.sessionStore ? undefined : getDatabasePool())
+  const e2eMode = environment.TASKFLOW_E2E_MODE === 'true'
+  if (e2eMode && !pool) {
+    throw new Error('E2E mode requires a PostgreSQL connection pool.')
+  }
   const authService =
     options.authService ??
     createAuthService(requireDatabasePool(pool), email.sender, frontendOrigin)
@@ -154,6 +163,29 @@ export function createApp(options: AppOptions = {}) {
     }
 
     next()
+  })
+  app.use(async (_request, response, next) => {
+    if (!e2eMode) {
+      next()
+      return
+    }
+
+    try {
+      const databaseName = await getCurrentDatabaseName(requireDatabasePool(pool))
+      if (!isApprovedE2EDatabaseName(databaseName)) {
+        response.status(503).json({
+          error: 'e2e_database_guard',
+          message: 'E2E request blocked because the approved test database is not connected.',
+        })
+        return
+      }
+      next()
+    } catch {
+      response.status(503).json({
+        error: 'e2e_database_unverified',
+        message: 'E2E request blocked because the connected database could not be verified.',
+      })
+    }
   })
   app.use(express.json({ limit: '16kb' }))
   app.use(

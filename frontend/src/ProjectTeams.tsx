@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import TeamTaskInbox from './TeamTaskInbox.js'
 
 interface TeamOption {
@@ -23,6 +23,8 @@ interface ProjectMemberOption {
 
 interface TaskSummary {
   id: string
+  title: string
+  parent_task_id: string | null
   assignees: Array<{
     id: string
     email: string
@@ -39,6 +41,8 @@ interface ProjectTeam {
   team_name: string
   responsibility: string | null
   project_team_leader_user_id: string | null
+  project_team_leader_name: string | null
+  project_team_leader_email: string | null
   joined_at: string
   left_at: string | null
 }
@@ -51,6 +55,15 @@ interface ProjectTeamMember {
   email: string
   joined_at: string
   left_at: string | null
+}
+
+interface TeamRosterMember {
+  user_id: string
+  display_name: string
+  email: string
+  joined_at: string | null
+  left_at: string | null
+  participation_status: 'active' | 'left' | 'not_joined'
 }
 
 interface SentInvitation {
@@ -101,10 +114,12 @@ export default function ProjectTeams({
   const [teams, setTeams] = useState<ProjectTeam[]>([])
   const [selectedTeamId, setSelectedTeamId] = useState('')
   const [teamMembers, setTeamMembers] = useState<ProjectTeamMember[]>([])
+  const [teamRoster, setTeamRoster] = useState<TeamRosterMember[]>([])
   const [loading, setLoading] = useState(true)
   const [teamLoading, setTeamLoading] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [newMemberId, setNewMemberId] = useState('')
+  const [showAddMembers, setShowAddMembers] = useState(false)
+  const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([])
   const [newLeaderId, setNewLeaderId] = useState('')
   const [replacementLeaderId, setReplacementLeaderId] = useState('')
   const [sentInvitations, setSentInvitations] = useState<SentInvitation[]>([])
@@ -117,12 +132,21 @@ export default function ProjectTeams({
   const [initialTeamMemberIds, setInitialTeamMemberIds] = useState<string[]>([])
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const addMembersDialogRef = useRef<HTMLDialogElement>(null)
 
   const selectedTeam = teams.find((team) => team.team_id === selectedTeamId) ?? null
   const selectedTeamOption = teamOptions.find((team) => team.id === selectedTeamId)
   const isTeamLeader = selectedTeamOption?.role === 'owner'
   const isProjectTeamLeader =
     selectedTeam?.project_team_leader_user_id === userId
+  const availableMembers = teamRoster.filter((member) => member.participation_status !== 'active')
+
+  useEffect(() => {
+    const dialog = addMembersDialogRef.current
+    if (!dialog) return
+    if (showAddMembers && !dialog.open) dialog.showModal()
+    if (!showAddMembers && dialog.open) dialog.close()
+  }, [showAddMembers])
 
   const loadTeam = useCallback(async (teamId: string) => {
     setTeamLoading(true)
@@ -143,11 +167,15 @@ export default function ProjectTeams({
         throw new Error(await readApiError(membersResponse, 'Không thể tải thành viên Project Team.'))
       }
       const teamResult: { team: ProjectTeam } = await teamResponse.json()
-      const membersResult: { members: ProjectTeamMember[] } = await membersResponse.json()
+      const membersResult: {
+        members: ProjectTeamMember[]
+        teamRoster?: TeamRosterMember[]
+      } = await membersResponse.json()
       setTeams((current) => current.map((team) =>
         team.team_id === teamId ? teamResult.team : team,
       ))
       setTeamMembers(membersResult.members.filter((member) => member.left_at === null))
+      setTeamRoster(membersResult.teamRoster ?? [])
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Không thể tải Project Team.')
     } finally {
@@ -240,6 +268,7 @@ export default function ProjectTeams({
   function selectTeam(teamId: string) {
     if (teamId === selectedTeamId) return
     setTeamMembers([])
+    setTeamRoster([])
     setReplacementLeaderId('')
     setSelectedTeamId(teamId)
     if (teamId) void loadTeam(teamId)
@@ -370,9 +399,9 @@ export default function ProjectTeams({
     }
   }
 
-  async function addMember(event: React.FormEvent<HTMLFormElement>) {
+  async function addMembers(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!selectedTeam || !newMemberId || saving) return
+    if (!selectedTeam || selectedMemberIds.length === 0 || saving) return
     setSaving(true)
     setError('')
     setNotice('')
@@ -383,17 +412,18 @@ export default function ProjectTeams({
           method: 'POST',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId: newMemberId }),
+          body: JSON.stringify({ userIds: selectedMemberIds }),
         },
       )
       if (!response.ok) {
-        throw new Error(await readApiError(response, 'Không thể thêm thành viên Project Team.'))
+        throw new Error(await readApiError(response, 'Không thể bổ sung thành viên vào Project Team.'))
       }
-      setNewMemberId('')
+      setSelectedMemberIds([])
+      setShowAddMembers(false)
       await loadTeam(selectedTeam.team_id)
-      setNotice('Đã thêm thành viên vào Project Team.')
+      setNotice('Đã bổ sung thành viên vào Project Team.')
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : 'Không thể thêm thành viên Project Team.')
+      setError(saveError instanceof Error ? saveError.message : 'Không thể bổ sung thành viên vào Project Team.')
     } finally {
       setSaving(false)
     }
@@ -459,8 +489,6 @@ export default function ProjectTeams({
     }
   }
 
-  const activeMemberIds = new Set(teamMembers.map((member) => member.user_id))
-  const availableMembers = projectMembers.filter((member) => !activeMemberIds.has(member.id))
   const manageableTeam = canManageProject || isTeamLeader || isProjectTeamLeader
 
   return (
@@ -666,28 +694,45 @@ export default function ProjectTeams({
             )}
           </div>
           {teamLoading && <p className="info-message">Đang tải chi tiết Team…</p>}
-          {!teamLoading && manageableTeam && availableMembers.length > 0 && (
-            <form className="project-team-toolbar" onSubmit={(event) => void addMember(event)}>
-              <select
-                aria-label="Thêm thành viên Project Team"
-                value={newMemberId}
-                onChange={(event) => setNewMemberId(event.target.value)}
-                required
-              >
-                <option value="">Chọn thành viên có Project access</option>
-                {availableMembers.map((member) => (
-                  <option key={member.id} value={member.id}>
-                    {member.display_name || member.email} · {member.email}
-                  </option>
-                ))}
-              </select>
-              <button type="submit" className="button button--primary" disabled={!newMemberId || saving}>
-                {saving ? 'Đang thêm…' : 'Thêm thành viên'}
-              </button>
-            </form>
+          {!teamLoading && isTeamLeader && (
+            <section aria-labelledby="project-team-not-participating-title">
+              <div className="project-team-heading">
+                <h3 id="project-team-not-participating-title">Thành viên Team chưa tham gia Project</h3>
+                <button
+                  type="button"
+                  className="button button--primary"
+                  disabled={saving || availableMembers.length === 0}
+                  onClick={() => {
+                    setSelectedMemberIds([])
+                    setShowAddMembers(true)
+                  }}
+                >
+                  + Thêm thành viên
+                </button>
+              </div>
+              {availableMembers.length === 0 ? (
+                <p className="empty-state-copy">Tất cả thành viên Team đang hoạt động đã tham gia Project.</p>
+              ) : (
+                <ul className="group-list compact-list">
+                  {availableMembers.map((member) => (
+                    <li key={member.user_id} className="group-list-item">
+                      <div>
+                        <strong>{member.display_name || member.email}</strong>
+                        <small>{member.email}</small>
+                      </div>
+                      <span className="pill">
+                        {member.participation_status === 'left'
+                          ? 'Đã rời Project trước đó'
+                          : 'Chưa từng tham gia'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
           )}
           {!teamLoading && teamMembers.length === 0 && (
-            <p className="empty-state-copy">Project Team chưa có thành viên.</p>
+            <p className="empty-state-copy">Chưa có thành viên nào tham gia Project Team.</p>
           )}
           {!teamLoading && teamMembers.length > 0 && (
             <ul className="group-list compact-list">
@@ -746,6 +791,84 @@ export default function ProjectTeams({
               })}
             </ul>
           )}
+          <dialog
+            ref={addMembersDialogRef}
+            className="task-dialog"
+            aria-labelledby="add-project-team-members-title"
+            onCancel={(event) => {
+              event.preventDefault()
+              setShowAddMembers(false)
+            }}
+          >
+            <form className="task-form" onSubmit={(event) => void addMembers(event)}>
+              <div className="dialog-heading">
+                <div>
+                  <p className="section-eyebrow">PROJECT TEAM</p>
+                  <h2 id="add-project-team-members-title">Bổ sung thành viên</h2>
+                </div>
+                <button
+                  className="icon-button"
+                  type="button"
+                  onClick={() => setShowAddMembers(false)}
+                  aria-label="Đóng"
+                >
+                  ×
+                </button>
+              </div>
+              {availableMembers.length === 0 ? (
+                <p className="empty-state-copy">Không còn thành viên nào để bổ sung.</p>
+              ) : (
+                <fieldset className="project-team-member-picker">
+                  <legend>Chọn thành viên còn thiếu của Team</legend>
+                  <div className="project-team-member-list">
+                    {availableMembers.map((member) => (
+                      <label key={member.user_id} className="project-team-member-option">
+                        <input
+                          type="checkbox"
+                          checked={selectedMemberIds.includes(member.user_id)}
+                          onChange={(event) => setSelectedMemberIds((current) =>
+                            event.target.checked
+                              ? [...current, member.user_id]
+                              : current.filter((id) => id !== member.user_id),
+                          )}
+                        />
+                        <span className="project-team-member-avatar" aria-hidden="true">
+                          {(member.display_name || member.email).slice(0, 1).toUpperCase()}
+                        </span>
+                        <span className="project-team-member-info">
+                          <strong>{member.display_name || member.email}</strong>
+                          <small>{member.email}</small>
+                          <small>
+                            {member.participation_status === 'left'
+                              ? 'Đã rời Project trước đó'
+                              : 'Chưa từng tham gia Project'}
+                          </small>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+              )}
+              {error && <p className="field-error" role="alert">{error}</p>}
+              <div className="dialog-actions">
+                <button
+                  type="button"
+                  className="button button--secondary"
+                  disabled={saving}
+                  onClick={() => setShowAddMembers(false)}
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  className="button button--primary"
+                  disabled={saving || selectedMemberIds.length === 0}
+                >
+                  {saving ? 'Đang bổ sung…' : 'Xác nhận bổ sung'}
+                </button>
+              </div>
+            </form>
+          </dialog>
           {(canManageProject || isProjectTeamLeader) && (
             <TeamTaskInbox
               teamId={selectedTeam.team_id}

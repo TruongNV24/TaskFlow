@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import ProjectTeams from './ProjectTeams.js'
 import TaskTeamAssignments, { type ProjectTeamSummary } from './TaskTeamAssignments.js'
+import { localDateTimeToTimestamp, taskScheduleValidationError } from './task-time.js'
 
 interface User {
   id: string
@@ -95,6 +97,17 @@ interface GroupTask {
     team_id: string | null
     assignment_kind: 'direct' | 'team'
   }>
+  team_assignments?: Array<{
+    id: string
+    task_id: string
+    team_id: string
+    status: 'PENDING' | 'ACCEPTED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'
+    assigned_at: string
+    accepted_at: string | null
+    completed_at: string | null
+    cancelled_at: string | null
+    released_at: string | null
+  }>
 }
 
 interface ProjectMember {
@@ -106,6 +119,13 @@ interface ProjectMember {
   left_at?: string | null
   is_project_manager?: boolean
   is_active_project_team_member?: boolean
+}
+
+interface ProjectTeamMember {
+  user_id: string
+  display_name: string
+  email: string
+  left_at: string | null
 }
 
 interface ProjectAccessInvitation {
@@ -157,6 +177,49 @@ const emptyTaskForm: TaskForm = {
   assigneeUserIds: [],
   assignmentKind: 'none',
   teamId: '',
+}
+
+function updateAssigneeSelection(
+  current: string[],
+  userId: string,
+  selected: boolean,
+): string[] {
+  const next = new Set(current)
+  if (selected) next.add(userId)
+  else next.delete(userId)
+  return [...next]
+}
+
+function nearestActiveTeamAssignment(
+  task: GroupTask,
+  tasksById: Map<string, GroupTask>,
+) {
+  let current: GroupTask | undefined = task
+  while (current) {
+    const assignment = current.team_assignments?.find((item) =>
+      item.task_id === current?.id &&
+      item.released_at === null &&
+      ['ACCEPTED', 'IN_PROGRESS'].includes(item.status),
+    )
+    if (assignment) return assignment
+    current = current.parent_task_id
+      ? tasksById.get(current.parent_task_id)
+      : undefined
+  }
+  return undefined
+}
+
+function taskTeamAssignmentsLeader(
+  task: GroupTask,
+  projectTeams: ProjectTeamSummary[],
+  userId: string,
+  tasksById: Map<string, GroupTask>,
+): boolean {
+  const assignment = nearestActiveTeamAssignment(task, tasksById)
+  return Boolean(assignment && projectTeams.some((team) =>
+    team.team_id === assignment.team_id &&
+    team.project_team_leader_user_id === userId,
+  ))
 }
 
 function readApiError(response: Response, fallback: string) {
@@ -291,6 +354,7 @@ export default function GroupManagement({
   const [groupTasks, setGroupTasks] = useState<GroupTask[]>([])
   const [selectedProject, setSelectedProject] = useState<GroupProject | null>(null)
   const [projectMembers, setProjectMembers] = useState<ProjectMember[]>([])
+  const [projectTeamMembers, setProjectTeamMembers] = useState<Record<string, ProjectTeamMember[]>>({})
   const [projectAccessInvitations, setProjectAccessInvitations] = useState<ProjectAccessInvitation[]>([])
   const [projectInviteEmail, setProjectInviteEmail] = useState('')
   const [projectInviteRole, setProjectInviteRole] = useState<'admin' | 'member'>('member')
@@ -311,14 +375,18 @@ export default function GroupManagement({
   const [taskEditorMode, setTaskEditorMode] = useState<'create' | 'edit' | 'assign' | null>(null)
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
   const [parentTaskId, setParentTaskId] = useState<string | null>(null)
+  const taskEditorRef = useRef<HTMLElement>(null)
+  const savingTaskRef = useRef(false)
   const [collapsedTaskIds, setCollapsedTaskIds] = useState<string[]>([])
   const [savingTask, setSavingTask] = useState(false)
+  const [loadingTeamMembers, setLoadingTeamMembers] = useState(false)
   const [updatingAssignmentIds, setUpdatingAssignmentIds] = useState<string[]>([])
   const [commentTask, setCommentTask] = useState<GroupTask | null>(null)
   const [taskComments, setTaskComments] = useState<TaskComment[]>([])
   const [commentBody, setCommentBody] = useState('')
   const [commentError, setCommentError] = useState('')
   const [commentLoading, setCommentLoading] = useState(false)
+  const [commentSubmitting, setCommentSubmitting] = useState(false)
   const [listLoading, setListLoading] = useState(true)
   const [listError, setListError] = useState('')
   const [detailLoading, setDetailLoading] = useState(Boolean(initialGroupId))
@@ -332,6 +400,69 @@ export default function GroupManagement({
   const [inviteUrl, setInviteUrl] = useState('')
   const [toast, setToast] = useState('')
   const [renderTime] = useState(() => Date.now())
+
+  const closeTaskEditor = useCallback(() => {
+    if (savingTaskRef.current) return
+    setTaskEditorMode(null)
+    setEditingTaskId(null)
+    setParentTaskId(null)
+    setDetailError('')
+  }, [])
+
+  useEffect(() => {
+    if (!taskEditorMode) return
+
+    const previousBodyOverflow = document.body.style.overflow
+    const previousDocumentOverflow = document.documentElement.style.overflow
+    const previousScrollX = window.scrollX
+    const previousScrollY = window.scrollY
+    const previousFocus =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null
+    const modal = taskEditorRef.current
+
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    const initialFocus = modal?.querySelector<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled])',
+    )
+    ;(initialFocus ?? modal)?.focus({ preventScroll: true })
+
+    function handleTaskEditorKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        if (!savingTaskRef.current) closeTaskEditor()
+        return
+      }
+      if (event.key !== 'Tab' || !modal) return
+
+      const focusable = modal.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled])',
+      )
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      if (!first || !last) {
+        event.preventDefault()
+        modal.focus({ preventScroll: true })
+      } else if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+
+    document.addEventListener('keydown', handleTaskEditorKeyDown)
+    return () => {
+      document.removeEventListener('keydown', handleTaskEditorKeyDown)
+      document.body.style.overflow = previousBodyOverflow
+      document.documentElement.style.overflow = previousDocumentOverflow
+      window.scrollTo(previousScrollX, previousScrollY)
+      previousFocus?.focus({ preventScroll: true })
+    }
+  }, [closeTaskEditor, taskEditorMode])
 
   const currentRole = groupDetail?.role ?? 'member'
   const canManageGroup = currentRole === 'owner' || currentRole === 'admin'
@@ -423,7 +554,6 @@ export default function GroupManagement({
       }
       setSelectedGroupId(projectGroupId)
       setSelectedProject(projectResult.project)
-      setProjectTab('overview')
       window.history.replaceState(
         {},
         '',
@@ -513,6 +643,7 @@ export default function GroupManagement({
       setSelectedProject(null)
       if (route.projectId) {
         setTab('projects')
+        setProjectTab('overview')
         void (async () => {
           await loadGroupDetail(route.groupId)
           await loadProject(route.projectId!, route.groupId)
@@ -910,28 +1041,83 @@ export default function GroupManagement({
     }
   }
 
-  function openTaskEditor(
+  async function openTaskEditor(
     mode: 'create' | 'edit' | 'assign',
     task?: GroupTask,
     parent?: GroupTask,
   ) {
+    setDetailError('')
+    const hierarchyTasks = [...groupTasks, ...projectTasks]
+    const tasksById = new Map(hierarchyTasks.map((item) => [item.id, item]))
     setEditingTaskId(task?.id ?? null)
     setParentTaskId(mode === 'create' ? parent?.id ?? null : null)
+    const inheritedTeamId = parent
+      ? nearestActiveTeamAssignment(parent, tasksById)?.team_id ?? ''
+      : ''
+    const taskTeamAssignment = task
+      ? nearestActiveTeamAssignment(task, tasksById)
+      : undefined
+    const initialAssigneeUserIds = task
+      ? [...new Set(task.assignees
+        .filter((item) => taskTeamAssignment
+          ? item.assignment_kind === 'team' && item.team_id === taskTeamAssignment.team_id
+          : item.assignment_kind !== 'team')
+        .map((item) => item.id))]
+      : []
+    if (
+      task &&
+      mode === 'assign' &&
+      taskTeamAssignment?.task_id === task.id
+    ) {
+      const leaderId = projectTeams.find((team) =>
+        team.team_id === taskTeamAssignment.team_id,
+      )?.project_team_leader_user_id
+      if (leaderId && !initialAssigneeUserIds.includes(leaderId)) {
+        initialAssigneeUserIds.push(leaderId)
+      }
+    }
     setTaskForm(task ? {
       title: task.title,
       description: task.description ?? '',
       priority: task.priority,
       startDate: dateInputValue(task.start_date),
       dueAt: dateTimeInputValue(task.due_at),
-      assigneeUserIds: task.assignees
-        .filter((item) => item.assignment_kind !== 'team')
-        .map((item) => item.id),
-      assignmentKind: task.assignees.some((item) => item.assignment_kind !== 'team')
+      assigneeUserIds: initialAssigneeUserIds,
+      assignmentKind: mode === 'assign' && taskTeamAssignment
+        ? 'team'
+        : task.assignees.some((item) => item.assignment_kind !== 'team')
         ? 'direct'
         : 'none',
-      teamId: '',
+      teamId: taskTeamAssignment?.team_id ?? '',
+    } : inheritedTeamId ? {
+      ...emptyTaskForm,
+      assignmentKind: 'team',
+      teamId: inheritedTeamId,
     } : emptyTaskForm)
     setTaskEditorMode(mode)
+    setLoadingTeamMembers(false)
+    const formTeamId = taskTeamAssignment?.team_id ?? inheritedTeamId
+    if (selectedProject && selectedGroupId && formTeamId) {
+      setLoadingTeamMembers(true)
+      try {
+        const response = await fetch(
+          `/api/groups/${selectedGroupId}/projects/${selectedProject.id}/teams/${formTeamId}/members`,
+          { credentials: 'include' },
+        )
+        if (!response.ok) {
+          throw new Error(await readApiError(response, 'Không thể tải thành viên Project Team.'))
+        }
+        const result = await response.json() as { members: ProjectTeamMember[] }
+        setProjectTeamMembers((current) => ({
+          ...current,
+          [formTeamId]: result.members.filter((member) => member.left_at === null),
+        }))
+      } catch (error) {
+        setDetailError(error instanceof Error ? error.message : 'Không thể tải thành viên Project Team.')
+      } finally {
+        setLoadingTeamMembers(false)
+      }
+    }
   }
 
   async function refreshTaskList() {
@@ -945,6 +1131,18 @@ export default function GroupManagement({
     if (!selectedGroupId || !taskForm.title.trim()) return
     const mode = taskEditorMode
     if (!mode) return
+    const selectedAssigneeUserIds = [...new Set(taskForm.assigneeUserIds)]
+    if (mode === 'assign' && selectedAssigneeUserIds.length === 0) {
+      setDetailError('Chọn ít nhất một người được giao trước khi lưu.')
+      return
+    }
+    const tasksById = new Map(
+      [...groupTasks, ...projectTasks].map((task) => [task.id, task]),
+    )
+    const parentTask = parentTaskId ? tasksById.get(parentTaskId) : undefined
+    const inheritsTeamAssignment = Boolean(
+      parentTask && nearestActiveTeamAssignment(parentTask, tasksById),
+    )
     const projectAssignmentKind = selectedProject
       ? mode === 'create' && taskForm.assignmentKind === 'team'
         ? 'team'
@@ -952,7 +1150,12 @@ export default function GroupManagement({
           ? 'none'
         : 'direct'
       : 'legacy'
-    if (selectedProject && mode === 'create' && taskForm.assignmentKind === 'team') {
+    if (
+      selectedProject &&
+      mode === 'create' &&
+      taskForm.assignmentKind === 'team' &&
+      !inheritsTeamAssignment
+    ) {
       if (
         selectedProject.is_project_manager !== true ||
         !availableProjectTeams.some((team) => team.team_id === taskForm.teamId)
@@ -965,15 +1168,16 @@ export default function GroupManagement({
       selectedProject &&
       mode === 'create' &&
       taskForm.assignmentKind === 'direct' &&
-      taskForm.assigneeUserIds.length === 0
+      selectedAssigneeUserIds.length === 0
     ) {
       setDetailError('Chọn ít nhất một Project Member độc lập hoặc tạo Task chung của Project.')
       return
     }
     if (
       selectedProject &&
+      mode === 'create' &&
       projectAssignmentKind === 'direct' &&
-      taskForm.assigneeUserIds.some((id) =>
+      selectedAssigneeUserIds.some((id) =>
         !independentProjectMembers.some((member) => member.id === id),
       )
     ) {
@@ -1002,19 +1206,18 @@ export default function GroupManagement({
         setDetailError('Hạn hoàn thành không được nằm trong quá khứ.')
         return
       }
+      const scheduleError = taskScheduleValidationError(
+        taskForm.startDate,
+        taskForm.dueAt,
+      )
+      if (scheduleError) {
+        setDetailError(scheduleError)
+        return
+      }
     }
+    savingTaskRef.current = true
     setSavingTask(true)
     setDetailError('')
-    const previousAssigneeIds = existingTask
-      ? existingTask.assignees
-        .filter((assignee) => assignee.assignment_kind !== 'team')
-        .map((assignee) => assignee.id)
-        .sort()
-      : []
-    const nextAssigneeIds = [...taskForm.assigneeUserIds].sort()
-    const assignmentsChanged =
-      previousAssigneeIds.length !== nextAssigneeIds.length ||
-      previousAssigneeIds.some((id, index) => id !== nextAssigneeIds[index])
     try {
       if (mode !== 'assign') {
         const editing = mode === 'edit' && editingTaskId !== null
@@ -1031,7 +1234,7 @@ export default function GroupManagement({
               description: taskForm.description.trim() || null,
               priority: taskForm.priority,
               startDate: taskForm.startDate || null,
-              dueAt: taskForm.dueAt ? new Date(taskForm.dueAt).toISOString() : null,
+              dueAt: taskForm.dueAt ? localDateTimeToTimestamp(taskForm.dueAt) : null,
               projectId: selectedProject?.id ?? null,
               ...(mode === 'create' && selectedProject
                 ? { parentTaskId }
@@ -1039,8 +1242,8 @@ export default function GroupManagement({
               ...(!editing
                 ? {
                     assigneeUserIds: projectAssignmentKind === 'team'
-                      ? []
-                      : taskForm.assigneeUserIds,
+                      ? inheritsTeamAssignment ? selectedAssigneeUserIds : []
+                      : selectedAssigneeUserIds,
                     ...(selectedProject ? {
                       assignmentKind: projectAssignmentKind,
                       ...(projectAssignmentKind === 'team'
@@ -1055,23 +1258,33 @@ export default function GroupManagement({
         if (!response.ok) throw new Error(await readApiError(response, 'Không thể lưu công việc.'))
       }
 
-      if (mode === 'assign' || (mode === 'edit' && assignmentsChanged)) {
-        const response = await fetch(`/api/groups/${selectedGroupId}/tasks/${editingTaskId}/assignees`, {
-          method: 'PUT',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            assigneeUserIds: taskForm.assigneeUserIds,
-            assignmentKind: selectedProject ? 'direct' : 'legacy',
-          }),
-        })
+      if (mode === 'assign') {
+        const teamAssignment = existingTask
+          ? nearestActiveTeamAssignment(existingTask, tasksById)
+          : undefined
+        const teamId = teamAssignment?.team_id ?? taskForm.teamId
+        const response = teamId && selectedProject
+          ? await fetch(
+              `/api/groups/${teamId}/projects/${selectedProject.id}/tasks/${editingTaskId}/team-assignees`,
+              {
+                method: 'PUT',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ assigneeUserIds: selectedAssigneeUserIds }),
+              },
+            )
+          : await fetch(`/api/groups/${selectedGroupId}/tasks/${editingTaskId}/assignees`, {
+              method: 'PUT',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                assigneeUserIds: selectedAssigneeUserIds,
+                assignmentKind: selectedProject ? 'direct' : 'legacy',
+              }),
+            })
         if (!response.ok) {
           const message = await readApiError(response, 'Không thể cập nhật người được giao.')
-          throw new Error(
-            mode === 'edit'
-              ? `Đã lưu nội dung công việc, nhưng không cập nhật được người được giao: ${message}`
-              : message,
-          )
+          throw new Error(message)
         }
       }
 
@@ -1082,6 +1295,7 @@ export default function GroupManagement({
     } catch (error) {
       setDetailError(error instanceof Error ? error.message : 'Không thể lưu công việc.')
     } finally {
+      savingTaskRef.current = false
       setSavingTask(false)
     }
   }
@@ -1132,6 +1346,8 @@ export default function GroupManagement({
     if (!selectedGroupId) return
     setCommentTask(task)
     setCommentLoading(true)
+    setTaskComments([])
+    setCommentBody('')
     setCommentError('')
     try {
       const response = await fetch(`/api/groups/${selectedGroupId}/tasks/${task.id}/comments`, { credentials: 'include' })
@@ -1147,7 +1363,9 @@ export default function GroupManagement({
 
   async function submitComment(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!selectedGroupId || !commentTask || !commentBody.trim()) return
+    if (!selectedGroupId || !commentTask || !commentBody.trim() || commentSubmitting) return
+    setCommentSubmitting(true)
+    setCommentError('')
     try {
       const response = await fetch(`/api/groups/${selectedGroupId}/tasks/${commentTask.id}/comments`, {
         method: 'POST',
@@ -1156,12 +1374,23 @@ export default function GroupManagement({
         body: JSON.stringify({ body: commentBody.trim() }),
       })
       if (!response.ok) throw new Error(await readApiError(response, 'Không thể gửi bình luận.'))
-      const result: { comment: TaskComment } = await response.json()
-      setTaskComments((current) => [...current, result.comment])
+      setCommentLoading(true)
+      const commentsResponse = await fetch(
+        `/api/groups/${selectedGroupId}/tasks/${commentTask.id}/comments`,
+        { credentials: 'include' },
+      )
+      if (!commentsResponse.ok) {
+        throw new Error(await readApiError(commentsResponse, 'Đã gửi bình luận nhưng không thể tải lại danh sách.'))
+      }
+      const result: { comments: TaskComment[] } = await commentsResponse.json()
+      setTaskComments(result.comments)
       setCommentBody('')
       setToast('Đã thêm bình luận.')
     } catch (error) {
       setCommentError(error instanceof Error ? error.message : 'Không thể gửi bình luận.')
+    } finally {
+      setCommentLoading(false)
+      setCommentSubmitting(false)
     }
   }
 
@@ -1378,34 +1607,97 @@ export default function GroupManagement({
 
   function renderTaskForm() {
     if (!taskEditorMode) return null
-    const availableMembers = selectedProject ? independentProjectMembers : members
-    const selectingProjectAssignment = Boolean(selectedProject && taskEditorMode === 'create')
+    const tasksById = new Map(
+      [...groupTasks, ...projectTasks].map((task) => [task.id, task]),
+    )
+    const parentTask = parentTaskId
+      ? tasksById.get(parentTaskId) ?? null
+      : null
+    const inheritedTeamAssignment = parentTask
+      ? nearestActiveTeamAssignment(parentTask, tasksById)
+      : undefined
+    const creatingInheritedTeamTask =
+      taskEditorMode === 'create' && Boolean(inheritedTeamAssignment)
+    const assigningTeamMembers = selectedProject && (
+      (taskEditorMode === 'assign' && taskForm.assignmentKind === 'team') ||
+      creatingInheritedTeamTask
+    )
+      ? (projectTeamMembers[taskForm.teamId] ?? []).map((member) => ({
+          id: member.user_id,
+          email: member.email,
+          display_name: member.display_name,
+        }))
+      : null
+    const availableMembers = assigningTeamMembers ??
+      (selectedProject ? independentProjectMembers : members)
+    const inheritsTeamAssignment = Boolean(inheritedTeamAssignment)
+    const selectingProjectAssignment = Boolean(
+      selectedProject && taskEditorMode === 'create' && !inheritsTeamAssignment,
+    )
     const showDirectAssignees =
-      !selectedProject || !selectingProjectAssignment || taskForm.assignmentKind === 'direct'
+      taskEditorMode !== 'edit' &&
+      (!selectedProject ||
+        creatingInheritedTeamTask ||
+        (!inheritsTeamAssignment &&
+          (!selectingProjectAssignment || taskForm.assignmentKind === 'direct')))
     const showTeamSelector =
       Boolean(selectedProject && selectingProjectAssignment && taskForm.assignmentKind === 'team')
     const canEditFields = taskEditorMode !== 'assign'
-    const parentTask = parentTaskId
-      ? projectTasks.find((task) => task.id === parentTaskId)
-      : null
     const editingTask = taskEditorMode === 'edit' && editingTaskId
       ? [...groupTasks, ...projectTasks].find((task) => task.id === editingTaskId)
       : undefined
+    const assigningTask = taskEditorMode === 'assign' && editingTaskId
+      ? [...groupTasks, ...projectTasks].find((task) => task.id === editingTaskId)
+      : undefined
+    const assignmentForTask = assigningTask
+      ? nearestActiveTeamAssignment(assigningTask, tasksById)
+      : undefined
+    const requiredTeamLeaderId =
+      assigningTask &&
+      assignmentForTask?.task_id === assigningTask.id
+        ? projectTeams.find((team) => team.team_id === assignmentForTask.team_id)
+          ?.project_team_leader_user_id ?? null
+        : null
     const minimumStartDate = utcDateKey()
     const minimumDueAt = localDateTimeMinimum()
     const originalStartDate = editingTask?.start_date?.slice(0, 10) ?? ''
     const originalDueAt = dateTimeInputValue(editingTask?.due_at ?? null)
-    return (
-      <div className="task-editor content-card">
-        <h3>
-          {taskEditorMode === 'create'
-            ? parentTask
-              ? `Thêm công việc con cho: ${parentTask.title}`
-              : selectedProject ? 'Tạo công việc trong project' : 'Tạo công việc chung'
-            : taskEditorMode === 'assign' ? 'Cập nhật người được giao' : 'Chỉnh sửa công việc'}
-        </h3>
-        {parentTask && <p className="page-description">Công việc mới sẽ thuộc cùng project và nằm bên dưới công việc cha này.</p>}
-        <form className="group-form" onSubmit={(event) => void handleSaveTask(event)}>
+    return createPortal(
+      <div
+        className="task-editor-backdrop"
+        role="presentation"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) closeTaskEditor()
+        }}
+      >
+        <section
+          className="task-editor task-editor--modal content-card"
+          ref={taskEditorRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="task-editor-title"
+          tabIndex={-1}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="task-editor-modal-header">
+            <h2 id="task-editor-title">
+              {taskEditorMode === 'create'
+                ? parentTask
+                  ? `Thêm công việc con cho: ${parentTask.title}`
+                  : selectedProject ? 'Tạo công việc trong project' : 'Tạo công việc chung'
+                : taskEditorMode === 'assign' ? 'Cập nhật người được giao' : 'Chỉnh sửa công việc'}
+            </h2>
+            <button
+              type="button"
+              className="button button--secondary button--small"
+              onClick={closeTaskEditor}
+              disabled={savingTask}
+            >
+              Đóng
+            </button>
+          </div>
+          {parentTask && <p className="page-description">Công việc mới sẽ thuộc cùng project và nằm bên dưới công việc cha này.</p>}
+          <form className="group-form" onSubmit={(event) => void handleSaveTask(event)}>
           {canEditFields && (
             <>
               <label htmlFor="task-title">Tiêu đề</label>
@@ -1501,13 +1793,24 @@ export default function GroupManagement({
           )}
           {showDirectAssignees && (
             <>
-              <strong className="form-section-label">
-                {selectedProject ? 'Project Member độc lập được giao' : 'Người được giao'}
-              </strong>
-              {availableMembers.length === 0 ? (
+              {requiredTeamLeaderId && (
                 <p className="empty-state-copy">
-                  {selectedProject
-                    ? 'Không có Project Member độc lập khả dụng.'
+                  Team Leader phải tiếp tục chịu trách nhiệm với Task gốc. Hãy tạo công việc con để giao riêng phần việc cho thành viên Team.
+                </p>
+              )}
+              <strong className="form-section-label">
+                {assigningTeamMembers
+                  ? 'Project Team Member được giao'
+                  : selectedProject ? 'Project Member độc lập được giao' : 'Người được giao'}
+              </strong>
+              {loadingTeamMembers ? (
+                <p className="info-message">Đang tải thành viên Project Team…</p>
+              ) : availableMembers.length === 0 ? (
+                <p className="empty-state-copy">
+                  {assigningTeamMembers
+                    ? 'Không có Project Team Member đang hoạt động để phân công.'
+                    : selectedProject
+                      ? 'Không có Project Member độc lập khả dụng.'
                     : 'Nhóm chưa có thành viên khả dụng.'}
                 </p>
               ) : (
@@ -1516,12 +1819,18 @@ export default function GroupManagement({
                     <label key={member.id}>
                       <input
                         type="checkbox"
-                        checked={taskForm.assigneeUserIds.includes(member.id)}
+                        checked={
+                          taskForm.assigneeUserIds.includes(member.id) ||
+                          member.id === requiredTeamLeaderId
+                        }
+                        disabled={member.id === requiredTeamLeaderId}
                         onChange={(event) => setTaskForm((current) => ({
                           ...current,
-                          assigneeUserIds: event.target.checked
-                            ? [...current.assigneeUserIds, member.id]
-                            : current.assigneeUserIds.filter((id) => id !== member.id),
+                          assigneeUserIds: updateAssigneeSelection(
+                            current.assigneeUserIds,
+                            member.id,
+                            event.target.checked,
+                          ),
                         }))}
                       />
                       <span>{member.display_name || member.email}<small>{member.email}</small></span>
@@ -1531,22 +1840,32 @@ export default function GroupManagement({
               )}
             </>
           )}
-          {detailError && <p className="field-error" role="alert">{detailError}</p>}
-          <div className="dialog-actions">
-            <button type="button" className="button button--secondary" onClick={() => setTaskEditorMode(null)}>Hủy</button>
-            <button
-              className="button button--primary"
-              type="submit"
-              disabled={
-                savingTask ||
-                (showTeamSelector && !availableProjectTeams.some((team) => team.team_id === taskForm.teamId))
-              }
-            >
-              {savingTask ? 'Đang lưu…' : taskEditorMode === 'assign' ? 'Lưu phân công' : 'Lưu công việc'}
-            </button>
-          </div>
-        </form>
-      </div>
+            {detailError && <p className="field-error" role="alert">{detailError}</p>}
+            <div className="dialog-actions">
+              <button
+                type="button"
+                className="button button--secondary"
+                onClick={closeTaskEditor}
+                disabled={savingTask}
+              >
+                Hủy
+              </button>
+              <button
+                className="button button--primary"
+                type="submit"
+                disabled={
+                  savingTask ||
+                  (taskEditorMode === 'assign' && taskForm.assigneeUserIds.length === 0) ||
+                  (showTeamSelector && !availableProjectTeams.some((team) => team.team_id === taskForm.teamId))
+                }
+              >
+                {savingTask ? 'Đang lưu…' : taskEditorMode === 'assign' ? 'Lưu phân công' : 'Lưu công việc'}
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>,
+      document.body,
     )
   }
 
@@ -1590,7 +1909,9 @@ export default function GroupManagement({
           </div>
           <form className="comment-form" onSubmit={(event) => void submitComment(event)}>
             <textarea required rows={3} maxLength={5000} value={commentBody} onChange={(event) => setCommentBody(event.target.value)} placeholder="Viết bình luận…" />
-            <button type="submit" className="button button--primary" disabled={!commentBody.trim()}>Gửi bình luận</button>
+            <button type="submit" className="button button--primary" disabled={!commentBody.trim() || commentSubmitting}>
+              {commentSubmitting ? 'Đang gửi…' : 'Gửi bình luận'}
+            </button>
           </form>
         </section>
       </div>
@@ -1602,7 +1923,6 @@ export default function GroupManagement({
       return <p className="empty-state-copy">Không có công việc trong mục này.</p>
     }
 
-    const canManageTask = selectedProject ? projectCanManage : canManageGroup
     const tasksById = new Map(hierarchyTasks.map((task) => [task.id, task]))
     const childrenByParent = new Map<string, GroupTask[]>()
     for (const task of hierarchyTasks) {
@@ -1613,17 +1933,57 @@ export default function GroupManagement({
       }
     }
 
+    function getDescendants(taskId: string, visited = new Set<string>()): GroupTask[] {
+      return (childrenByParent.get(taskId) ?? []).flatMap((child) => {
+        if (visited.has(child.id)) return []
+        visited.add(child.id)
+        return [child, ...getDescendants(child.id, visited)]
+      })
+    }
+
+    function getTaskDisplayStatus(task: GroupTask): GroupTask['status'] {
+      if (task.status === 'cancelled') return task.status
+      const assignment = task.team_assignments?.find((item) =>
+        item.task_id === task.id && item.released_at === null,
+      )
+      if (assignment?.status === 'IN_PROGRESS') return 'in_progress'
+      if (assignment?.status === 'COMPLETED') return 'done'
+      return task.status
+    }
+
     function renderTaskCard(task: GroupTask, depth: number): React.ReactNode {
       const children = childrenByParent.get(task.id) ?? []
       const hasChildren = children.length > 0
       const collapsed = collapsedTaskIds.includes(task.id)
-      const completedChildren = children.filter((child) => child.status === 'done').length
+      const descendants = getDescendants(task.id)
+      const displayStatus = getTaskDisplayStatus(task)
+      const completedDescendants = descendants.filter((descendant) =>
+        getTaskDisplayStatus(descendant) === 'done',
+      ).length
+      const hasIncompleteDescendants = descendants.some((descendant) =>
+        descendant.status !== 'done' && descendant.status !== 'cancelled',
+      )
+      const taskTeamLeader = selectedProject
+        ? taskTeamAssignmentsLeader(task, projectTeams, user.id, tasksById)
+        : false
+      const canManageTask = selectedProject
+        ? projectCanManage || taskTeamLeader
+        : canManageGroup
       const directAssignees = task.assignees.filter((assignee) =>
         assignee.assignment_kind !== 'team',
       )
+      const teamAssignees = task.assignees.filter((assignee) =>
+        assignee.assignment_kind === 'team',
+      )
+      const teamAssigneeName = teamAssignees[0]?.team_id
+        ? projectTeams.find((team) => team.team_id === teamAssignees[0]?.team_id)?.team_name
+        : undefined
+      const hasRootTeamAssignment = task.team_assignments?.some((assignment) =>
+        assignment.task_id === task.id,
+      ) ?? false
       return (
         <article
-          className={`group-task-card${task.status === 'done' ? ' group-task-card--completed' : ''}`}
+          className={`group-task-card${displayStatus === 'done' ? ' group-task-card--completed' : ''}`}
           key={task.id}
         >
           <div className="group-task-heading">
@@ -1650,7 +2010,7 @@ export default function GroupManagement({
                 <p>{task.description || 'Không có mô tả'}</p>
               </div>
             </div>
-            <span className={`pill pill--status task-status--${task.status}`}>{taskStatusLabels[task.status]}</span>
+            <span className={`pill pill--status task-status--${displayStatus}`}>{taskStatusLabels[displayStatus]}</span>
           </div>
           <div className="group-task-meta">
             <span>Người tạo: {task.creator_name}</span>
@@ -1658,26 +2018,33 @@ export default function GroupManagement({
             <span>Bắt đầu dự kiến: {formatDate(task.start_date)}</span>
             <span>Bắt đầu thực tế: {formatDateTime(task.started_at)}</span>
             <span>Hạn: {formatDateTime(task.due_at)}</span>
-            {hasChildren && <span>Tiến độ công việc con: {completedChildren}/{children.length}</span>}
+            {descendants.length > 0 && (
+              <span>Tiến độ công việc con: {completedDescendants}/{descendants.length}</span>
+            )}
           </div>
           <div className="task-assignees">
             <strong>Direct Assignee ({directAssignees.length})</strong>
             {directAssignees.length === 0 ? (
-              <p className="empty-state-copy">Chưa giao cho thành viên nào.</p>
+              <p className="empty-state-copy">
+                Chưa có phân công trực tiếp cho cá nhân. Phân công Team được hiển thị riêng bên dưới.
+              </p>
             ) : directAssignees.map((assignee) => (
               <div className="task-assignee-row" key={assignee.id}>
                 <span>{assignee.display_name || assignee.email}<small>{assignee.email}</small></span>
-                {canManageTask || assignee.id === user.id ? (
+                {projectCanManage || canManageGroup || assignee.id === user.id ? (
                   <div className="task-assignee-actions">
                     <span className="pill">
                       {assignee.id === user.id ? 'Phần việc của bạn: ' : ''}
                       {assignmentStatusLabels[assignee.status]}
                     </span>
-                    {!hasChildren && !showArchivedTasks && (
+                    {!showArchivedTasks && (
                       <button
                         type="button"
                         className="task-status-action"
-                        disabled={updatingAssignmentIds.includes(`${task.id}:${assignee.id}`)}
+                        disabled={
+                          updatingAssignmentIds.includes(`${task.id}:${assignee.id}`) ||
+                          (assignee.status === 'in_progress' && hasIncompleteDescendants)
+                        }
                         aria-label={`${assignee.status === 'completed' ? 'Mở lại' : assignee.status === 'in_progress' ? 'Hoàn thành' : 'Bắt đầu'} phần việc của ${assignee.display_name || assignee.email}`}
                         onClick={() => void changeAssignmentStatus(
                           task,
@@ -1705,12 +2072,81 @@ export default function GroupManagement({
               </div>
             ))}
           </div>
-          {selectedProject && selectedGroupId && !showArchivedTasks && (
+          {task.parent_task_id && teamAssignees.length > 0 && (
+            <div className="task-assignees">
+              <strong>
+                Team Assignee ({teamAssignees.length})
+                {teamAssigneeName ? ` · ${teamAssigneeName}` : ''}
+              </strong>
+              {teamAssignees.map((assignee) => {
+                const canUpdateAssignment =
+                  projectCanManage ||
+                  canManageGroup ||
+                  assignee.id === user.id
+                return (
+                  <div className="task-assignee-row" key={`team:${assignee.id}`}>
+                    <span>{assignee.display_name || assignee.email}<small>{assignee.email}</small></span>
+                    {canUpdateAssignment ? (
+                      <div className="task-assignee-actions">
+                        <span className="pill">
+                          {assignee.id === user.id ? 'Phần việc của bạn: ' : ''}
+                          {assignmentStatusLabels[assignee.status]}
+                        </span>
+                        {!showArchivedTasks && (
+                          <button
+                            type="button"
+                            className="task-status-action"
+                            disabled={
+                              updatingAssignmentIds.includes(`${task.id}:${assignee.id}`) ||
+                              (assignee.status === 'in_progress' && hasIncompleteDescendants)
+                            }
+                            aria-label={`${assignee.status === 'completed' ? 'Mở lại' : assignee.status === 'in_progress' ? 'Hoàn thành' : 'Bắt đầu'} phần việc của ${assignee.display_name || assignee.email}`}
+                            onClick={() => void changeAssignmentStatus(
+                              task,
+                              assignee.id,
+                              assignee.status === 'completed'
+                                ? 'in_progress'
+                                : assignee.status === 'in_progress'
+                                  ? 'completed'
+                                  : 'in_progress',
+                            )}
+                          >
+                            {updatingAssignmentIds.includes(`${task.id}:${assignee.id}`)
+                              ? 'Đang cập nhật…'
+                              : assignee.status === 'completed'
+                                ? 'Mở lại'
+                                : assignee.status === 'in_progress'
+                                  ? 'Hoàn thành'
+                                  : 'Bắt đầu'}
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="pill">{assignmentStatusLabels[assignee.status]}</span>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+          {selectedProject &&
+            selectedGroupId &&
+            !task.parent_task_id &&
+            !showArchivedTasks &&
+            (projectCanManage || taskTeamLeader || hasRootTeamAssignment) && (
             <TaskTeamAssignments
               groupId={selectedGroupId}
               projectId={selectedProject.id}
               taskId={task.id}
+              initialAssignments={task.team_assignments ?? []}
               taskAssignees={task.assignees}
+              descendantTasks={descendants.map((descendant) => ({
+                id: descendant.id,
+                title: descendant.title,
+                status: descendant.status,
+                team_id: nearestActiveTeamAssignment(descendant, tasksById)?.team_id ?? null,
+                assignees: descendant.assignees,
+              }))}
               projectTeams={projectTeams}
               userId={user.id}
               isProjectManager={selectedProject.is_project_manager === true}
@@ -1794,7 +2230,18 @@ export default function GroupManagement({
       .sort((first, second) => Number(first.status === 'done') - Number(second.status === 'done'))
     const assignedToOthers = roots
       .filter((task) => !treeHasCurrentAssignee(task))
-      .sort((first, second) => Number(first.status === 'done') - Number(second.status === 'done'))
+      .sort((first, second) => {
+        const firstHasActiveTeamAssignment = first.team_assignments?.some((assignment) =>
+          assignment.released_at === null &&
+          ['PENDING', 'ACCEPTED', 'IN_PROGRESS'].includes(assignment.status),
+        ) ?? false
+        const secondHasActiveTeamAssignment = second.team_assignments?.some((assignment) =>
+          assignment.released_at === null &&
+          ['PENDING', 'ACCEPTED', 'IN_PROGRESS'].includes(assignment.status),
+        ) ?? false
+        return Number(!firstHasActiveTeamAssignment) - Number(!secondHasActiveTeamAssignment) ||
+          Number(first.status === 'done') - Number(second.status === 'done')
+      })
     return (
       <div className="group-task-sections">
         <section className="group-task-section">
@@ -2074,7 +2521,12 @@ export default function GroupManagement({
                 email,
                 display_name,
               }))}
-              projectTasks={projectTasks.map(({ id, assignees }) => ({ id, assignees }))}
+              projectTasks={projectTasks.map(({ id, title, parent_task_id, assignees }) => ({
+                id,
+                title,
+                parent_task_id,
+                assignees,
+              }))}
               canManageProject={selectedProject.is_project_manager === true}
               onRefreshTasks={() => loadProject(selectedProject.id)}
             />
