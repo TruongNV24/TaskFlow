@@ -111,10 +111,12 @@ export default function TaskTeamAssignments({
   const activeTeamIds = new Set(
     assignments.filter(isActive).map((assignment) => assignment.team_id),
   )
+  const hasActiveTeamAssignment = assignments.some(isActive)
   const availableTeams = projectTeams.filter((team) =>
     team.project_id === projectId &&
     team.left_at === null &&
     team.project_team_leader_user_id !== null &&
+    !hasActiveTeamAssignment &&
     !activeTeamIds.has(team.team_id),
   )
 
@@ -282,7 +284,11 @@ export default function TaskTeamAssignments({
             </form>
           )}
           {isProjectManager && availableTeams.length === 0 && (
-            <p className="empty-state-copy">Không có Team phù hợp để giao Task.</p>
+            <p className="empty-state-copy">
+              {hasActiveTeamAssignment
+                ? 'Task đang được giao cho Team. Hãy hủy Assignment hiện tại trước khi giao lại.'
+                : 'Không có Team phù hợp để giao Task.'}
+            </p>
           )}
           {assignments.length === 0 && (
             <p className="empty-state-copy">Task chưa được giao cho Team nào.</p>
@@ -458,7 +464,12 @@ export default function TaskTeamAssignments({
                     Hủy Team Assignment
                   </button>
                 )}
-                {isProjectTeamLeader && ['ACCEPTED', 'IN_PROGRESS'].includes(assignment.status) && (
+                {isProjectTeamLeader && !isProjectManager && (
+                  <p className="empty-state-copy">
+                    Team Leader không thể phân công lại Team Assignee của Task gốc. Hãy tạo công việc con để giao cho thành viên Team.
+                  </p>
+                )}
+                {isProjectManager && ['ACCEPTED', 'IN_PROGRESS'].includes(assignment.status) && (
                   <div className="task-team-member-editor">
                     <strong>Thêm Project Team Member</strong>
                     <button

@@ -490,7 +490,7 @@ async function lockEligibleProjectTeam(
 }
 
 async function getInheritedProjectTeamId(
-  pool: Pool,
+  pool: Pool | PoolClient,
   taskId: string,
   projectId: string,
   groupId: string,
@@ -521,6 +521,14 @@ async function getInheritedProjectTeamId(
       AND pti.project_id = pt.project_id
       AND pti.team_id = pt.team_id
       AND pti.status = 'ACCEPTED'
+     JOIN task_assignees responsibility
+       ON responsibility.task_id = tta.task_id
+      AND responsibility.group_id = $3
+      AND responsibility.user_id = pt.project_team_leader_user_id
+      AND responsibility.team_id = tta.team_id
+      AND responsibility.assignment_kind = 'team'
+      AND responsibility.unassigned_at IS NULL
+      AND responsibility.status IN ('assigned', 'in_progress')
      WHERE tta.project_id = $2
        AND tta.status IN ('ACCEPTED', 'IN_PROGRESS')
        AND tta.released_at IS NULL
@@ -3266,6 +3274,24 @@ export function createGroupRouter(
         isInheritedTeamLeader = Boolean(
           await requireProjectTeamLeader(pool, task.project_id, teamId, userId),
         )
+        if (isInheritedTeamLeader) {
+          const independentAssignment = await pool.query(
+            `SELECT 1
+             FROM task_assignees
+             WHERE task_id = $1
+               AND assignment_kind IN ('legacy', 'direct')
+               AND unassigned_at IS NULL
+             LIMIT 1`,
+            [taskId],
+          )
+          if (independentAssignment.rows[0]) {
+            response.status(403).json({
+              error: 'independent_assignment_scope',
+              message: 'Task được giao độc lập bởi Project Manager; Team Leader không thể chỉnh sửa công việc này.',
+            })
+            return
+          }
+        }
       }
       const isGroupManager =
         membership !== null &&
@@ -3801,8 +3827,11 @@ export function createGroupRouter(
 
     const membership = await getGroupMembership(pool, groupId, userId)
 
-    const taskResult = await pool.query<{ project_id: string | null }>(
-      `SELECT project_id FROM tasks
+    const taskResult = await pool.query<{
+      project_id: string | null
+      parent_task_id: string | null
+    }>(
+      `SELECT project_id, parent_task_id FROM tasks
        WHERE id = $1 AND group_id = $2 AND archived_at IS NULL`,
       [taskId, groupId],
     )
@@ -3813,16 +3842,47 @@ export function createGroupRouter(
     }
     let projectRole: ProjectRole | null = null
     let isProjectManager = false
+    let isInheritedTeamLeader = false
     if (task.project_id) {
       const projectAccess = await getProjectAccess(pool, task.project_id, userId)
       projectRole = projectAccess?.group_id === groupId ? projectAccess.role : null
       isProjectManager =
         projectAccess?.group_id === groupId &&
         projectAccess.is_project_manager
+      const teamId = await getInheritedProjectTeamId(
+        pool,
+        taskId,
+        task.project_id,
+        groupId,
+      )
+      if (teamId) {
+        isInheritedTeamLeader = Boolean(
+          await requireProjectTeamLeader(pool, task.project_id, teamId, userId),
+        )
+        if (isInheritedTeamLeader) {
+          const independentAssignment = await pool.query(
+            `SELECT 1
+             FROM task_assignees
+             WHERE task_id = $1
+               AND assignment_kind IN ('legacy', 'direct')
+               AND unassigned_at IS NULL
+             LIMIT 1`,
+            [taskId],
+          )
+          if (independentAssignment.rows[0]) {
+            response.status(403).json({
+              error: 'independent_assignment_scope',
+              message: 'Task được giao độc lập bởi Project Manager; Team Leader không thể thay đổi phân công này.',
+            })
+            return
+          }
+        }
+      }
       if (
         !projectRole &&
         !isProjectManager &&
-        !['owner', 'admin'].includes(membership?.role ?? 'member')
+        !['owner', 'admin'].includes(membership?.role ?? 'member') &&
+        !isInheritedTeamLeader
       ) {
         response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền truy cập công việc thuộc project.' })
         return
@@ -3830,7 +3890,8 @@ export function createGroupRouter(
     }
     if (
       !canManageTaskAssignments(membership?.role ?? 'member', projectRole) &&
-      !isProjectManager
+      !isProjectManager &&
+      !isInheritedTeamLeader
     ) {
       response.status(403).json({ error: 'forbidden', message: 'Chỉ người quản lý nhóm hoặc project mới có thể thay đổi người được giao.' })
       return
@@ -3855,6 +3916,9 @@ export function createGroupRouter(
       task.project_id && submittedAssignmentKind === 'legacy'
         ? 'direct'
         : submittedAssignmentKind
+    const transitionToDirect =
+      isRecord(request.body) &&
+      request.body.assignmentModeTransition === 'team-to-direct'
     const teamId =
       'teamId' in request.body &&
       typeof request.body.teamId === 'string'
@@ -3918,6 +3982,122 @@ export function createGroupRouter(
     const client = await pool.connect()
     try {
       await client.query('BEGIN')
+      const lockedTask = await client.query<{ parent_task_id: string | null }>(
+        `SELECT parent_task_id
+         FROM tasks
+         WHERE id = $1 AND group_id = $2 AND archived_at IS NULL
+         FOR UPDATE`,
+        [taskId, groupId],
+      )
+      if (!lockedTask.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(404).json({
+          error: 'task_not_found',
+          message: 'Công việc không tồn tại trong nhóm.',
+        })
+        return
+      }
+      if (
+        task.project_id &&
+        lockedTask.rows[0].parent_task_id &&
+        await getInheritedProjectTeamId(
+          client,
+          taskId,
+          task.project_id,
+          groupId,
+        )
+      ) {
+        await client.query('ROLLBACK')
+        response.status(409).json({
+          error: 'team_scope_assignment_required',
+          message: 'Công việc thuộc Team Assignment đang hoạt động. Chỉ có thể giao lại cho thành viên trong Team đó.',
+        })
+        return
+      }
+      const activeTeamAssignments = task.project_id &&
+        lockedTask.rows[0].parent_task_id === null
+        ? await client.query<{ id: string; team_id: string }>(
+            `SELECT id, team_id
+             FROM task_team_assignments
+             WHERE task_id = $1
+               AND project_id = $2
+               AND status IN ('PENDING', 'ACCEPTED', 'IN_PROGRESS')
+               AND released_at IS NULL
+             FOR UPDATE`,
+            [taskId, task.project_id],
+          )
+        : { rows: [] }
+      if (activeTeamAssignments.rows.length > 0) {
+        if (!transitionToDirect) {
+          await client.query('ROLLBACK')
+          response.status(409).json({
+            error: 'task_assignment_mode_conflict',
+            message: 'Task đang được giao cho Team. Chỉ định rõ chuyển sang Direct Assignment để kết thúc Team Assignment trước khi giao cá nhân.',
+          })
+          return
+        }
+        if (!isProjectManager) {
+          await client.query('ROLLBACK')
+          response.status(403).json({
+            error: 'project_manager_required',
+            message: 'Chỉ Project Manager mới được chuyển Task từ Team Assignment sang Direct Assignment.',
+          })
+          return
+        }
+      } else if (transitionToDirect) {
+        await client.query('ROLLBACK')
+        response.status(409).json({
+          error: 'team_assignment_not_active',
+          message: 'Không có Team Assignment đang hoạt động để chuyển sang Direct Assignment.',
+        })
+        return
+      }
+
+      const endedTeamAssignments: string[] = []
+      if (activeTeamAssignments.rows.length > 0) {
+        const ended = await client.query<{ id: string; team_id: string }>(
+          `UPDATE task_team_assignments
+           SET status = 'CANCELLED',
+               cancelled_by_user_id = $3,
+               cancelled_at = now(),
+               released_at = now(),
+               updated_at = now()
+           WHERE id = ANY($1::uuid[])
+             AND project_id = $2
+             AND status IN ('PENDING', 'ACCEPTED', 'IN_PROGRESS')
+             AND released_at IS NULL
+           RETURNING id, team_id`,
+          [
+            activeTeamAssignments.rows.map((assignment) => assignment.id),
+            task.project_id,
+            userId,
+          ],
+        )
+        endedTeamAssignments.push(...ended.rows.map((assignment) => assignment.team_id))
+        for (const assignment of ended.rows) {
+          await logTeamAssignmentStatusChange(
+            client,
+            assignment.team_id,
+            userId,
+            assignment.id,
+            task.project_id!,
+            'CANCELLED',
+          )
+        }
+      }
+
+      const endedTeamAssignees = endedTeamAssignments.length > 0
+        ? await client.query<{ user_id: string }>(
+            `UPDATE task_assignees
+             SET unassigned_at = now(), status = 'unassigned'
+             WHERE task_id = $1
+               AND team_id = ANY($2::uuid[])
+               AND assignment_kind = 'team'
+               AND unassigned_at IS NULL
+             RETURNING user_id`,
+            [taskId, endedTeamAssignments],
+          )
+        : { rows: [] }
       const activeResult = await client.query<{ user_id: string }>(
         `SELECT user_id FROM task_assignees
          WHERE task_id = $1
@@ -3988,9 +4168,12 @@ export function createGroupRouter(
           [groupId, userId, taskId, JSON.stringify({ added_user_ids: newlyAssignedIds })],
         )
       }
-      const removedIds = activeResult.rows
-        .map((row) => row.user_id)
-        .filter((activeId) => !targetIds.includes(activeId))
+      const removedIds = [
+        ...activeResult.rows
+          .map((row) => row.user_id)
+          .filter((activeId) => !targetIds.includes(activeId)),
+        ...endedTeamAssignees.rows.map((row) => row.user_id),
+      ]
       if (removedIds.length > 0) {
         await client.query(
           `INSERT INTO activity_logs (
@@ -4035,16 +4218,47 @@ export function createGroupRouter(
     }
     let projectRole: ProjectRole | null = null
     let isProjectManager = false
+    let isInheritedTeamLeader = false
     if (task.project_id) {
       const projectAccess = await getProjectAccess(pool, task.project_id, userId)
       projectRole = projectAccess?.group_id === groupId ? projectAccess.role : null
       isProjectManager =
         projectAccess?.group_id === groupId &&
         projectAccess.is_project_manager
+      const teamId = await getInheritedProjectTeamId(
+        pool,
+        taskId,
+        task.project_id,
+        groupId,
+      )
+      if (teamId) {
+        isInheritedTeamLeader = Boolean(
+          await requireProjectTeamLeader(pool, task.project_id, teamId, userId),
+        )
+        if (isInheritedTeamLeader) {
+          const independentAssignment = await pool.query(
+            `SELECT 1
+             FROM task_assignees
+             WHERE task_id = $1
+               AND assignment_kind IN ('legacy', 'direct')
+               AND unassigned_at IS NULL
+             LIMIT 1`,
+            [taskId],
+          )
+          if (independentAssignment.rows[0]) {
+            response.status(403).json({
+              error: 'independent_assignment_scope',
+              message: 'Task được giao độc lập bởi Project Manager; Team Leader không thể lưu trữ công việc này.',
+            })
+            return
+          }
+        }
+      }
       if (
         !projectRole &&
         !isProjectManager &&
-        !['owner', 'admin'].includes(membership?.role ?? 'member')
+        !['owner', 'admin'].includes(membership?.role ?? 'member') &&
+        !isInheritedTeamLeader
       ) {
         response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền truy cập công việc thuộc project.' })
         return
@@ -4052,7 +4266,8 @@ export function createGroupRouter(
     }
     if (
       !canManageTaskAssignments(membership?.role ?? 'member', projectRole) &&
-      !isProjectManager
+      !isProjectManager &&
+      !isInheritedTeamLeader
     ) {
       response.status(403).json({ error: 'forbidden', message: 'Bạn không có quyền lưu trữ công việc trong phạm vi này.' })
       return
@@ -5189,8 +5404,12 @@ export function createGroupRouter(
     let created: TeamTaskAssignmentRecord | null = null
     try {
       await client.query('BEGIN')
-      const task = await client.query<{ id: string }>(
-        `SELECT id FROM tasks
+      const task = await client.query<{
+        id: string
+        parent_task_id: string | null
+        group_id: string
+      }>(
+        `SELECT id, parent_task_id, group_id FROM tasks
          WHERE id = $1 AND project_id = $2 AND archived_at IS NULL
          FOR UPDATE`,
         [taskId, projectId],
@@ -5198,6 +5417,14 @@ export function createGroupRouter(
       if (!task.rows[0]) {
         await client.query('ROLLBACK')
         response.status(404).json({ error: 'task_not_found', message: 'Task không tồn tại trong Project.' })
+        return
+      }
+      if (task.rows[0].parent_task_id !== null) {
+        await client.query('ROLLBACK')
+        response.status(409).json({
+          error: 'team_assignment_parent_only',
+          message: 'Chỉ Task gốc mới được giao cho Project Team; công việc con được phân công trong phạm vi Team.',
+        })
         return
       }
       const projectTeam = await lockEligibleProjectTeam(client, projectId, teamId)
@@ -5208,16 +5435,46 @@ export function createGroupRouter(
       }
       const existing = await client.query<{ id: string }>(
         `SELECT id FROM task_team_assignments
-         WHERE task_id = $1 AND project_id = $2 AND team_id = $3
+         WHERE task_id = $1 AND project_id = $2
            AND status IN ('PENDING', 'ACCEPTED', 'IN_PROGRESS')
+           AND released_at IS NULL
          LIMIT 1
          FOR UPDATE`,
-        [taskId, projectId, teamId],
+        [taskId, projectId],
       )
       if (existing.rows[0]) {
         await client.query('ROLLBACK')
-        response.status(409).json({ error: 'team_assignment_active', message: 'Team đã có responsibility đang hoạt động cho Task này.' })
+        response.status(409).json({
+          error: 'task_assignment_mode_conflict',
+          message: 'Task đã có Team Assignment đang hoạt động. Hãy kết thúc Assignment hiện tại trước khi giao lại cho Team khác.',
+        })
         return
+      }
+      const directAssignees = await client.query<{ user_id: string }>(
+        `UPDATE task_assignees
+         SET unassigned_at = now(), status = 'unassigned'
+         WHERE task_id = $1
+           AND assignment_kind IN ('legacy', 'direct')
+           AND unassigned_at IS NULL
+         RETURNING user_id`,
+        [taskId],
+      )
+      if (directAssignees.rows.length > 0) {
+        await client.query(
+          `INSERT INTO activity_logs (
+             group_id, actor_user_id, event_type, target_type, target_id, metadata
+           )
+           VALUES ($1, $2, 'task_assignees_changed', 'task', $3, $4::jsonb)`,
+          [
+            task.rows[0].group_id,
+            userId,
+            taskId,
+            JSON.stringify({
+              removed_user_ids: directAssignees.rows.map((assignee) => assignee.user_id),
+              assignment_mode: 'team',
+            }),
+          ],
+        )
       }
       const teamAssignment = await createTeamTaskAssignment(client, {
         taskId,
@@ -5752,6 +6009,14 @@ export function createGroupRouter(
            ON pt.project_id = tta.project_id
           AND pt.team_id = tta.team_id
           AND pt.left_at IS NULL
+         JOIN task_assignees responsibility
+           ON responsibility.task_id = tta.task_id
+          AND responsibility.group_id = $4
+          AND responsibility.user_id = pt.project_team_leader_user_id
+          AND responsibility.team_id = tta.team_id
+          AND responsibility.assignment_kind = 'team'
+          AND responsibility.unassigned_at IS NULL
+          AND responsibility.status IN ('assigned', 'in_progress')
          WHERE tta.project_id = $2
            AND tta.team_id = $3
            AND tta.status IN ('ACCEPTED', 'IN_PROGRESS')
@@ -5759,11 +6024,37 @@ export function createGroupRouter(
          ORDER BY scope.depth
          LIMIT 1
          FOR SHARE OF tta, pt`,
-        [taskId, projectId, teamId],
+        [taskId, projectId, teamId, taskScope.rows[0].group_id],
       )
       if (!assignment.rows[0]) {
         await client.query('ROLLBACK')
         response.status(409).json({ error: 'team_assignment_not_active', message: 'Task Team Assignment chưa được chấp nhận.' })
+        return
+      }
+      if (assignment.rows[0].task_id === taskId && !isProjectManager) {
+        await client.query('ROLLBACK')
+        response.status(403).json({
+          error: 'team_leader_descendant_assignment_only',
+          message: 'Team Leader chỉ phân công thành viên cho công việc con; trách nhiệm của Task gốc được giữ riêng.',
+        })
+        return
+      }
+      const independentlyAssigned = await client.query(
+        `SELECT 1
+         FROM task_assignees
+         WHERE task_id = $1
+           AND assignment_kind IN ('legacy', 'direct')
+           AND unassigned_at IS NULL
+         LIMIT 1
+         FOR SHARE`,
+        [taskId],
+      )
+      if (independentlyAssigned.rows[0]) {
+        await client.query('ROLLBACK')
+        response.status(409).json({
+          error: 'independent_assignment_scope',
+          message: 'Task được giao độc lập bởi Project Manager; Team Leader không thể thay đổi phân công này.',
+        })
         return
       }
       await client.query(

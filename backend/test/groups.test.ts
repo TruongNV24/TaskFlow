@@ -249,6 +249,16 @@ async function startTaskAuthorizationServer() {
   const client = {
     async query(text: string, values: unknown[] = []) {
       transactionQueries.push(text)
+      if (text.includes('SELECT parent_task_id') && text.includes('FOR UPDATE')) {
+        const lockedTaskId = 'f17f8fa0-7f6b-4df2-85a4-bab57e976531'
+        const validLock = values[0] === lockedTaskId && values[1] === groupId
+        return {
+          rows: validLock
+            ? [{ parent_task_id: null }]
+            : [],
+          rowCount: validLock ? 1 : 0,
+        }
+      }
       if (text.includes('SELECT user_id FROM task_assignees')) {
         return {
           rows: [...activeAssignees].map((userId) => ({ user_id: userId })),

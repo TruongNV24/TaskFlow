@@ -241,7 +241,16 @@ function createPool(state: State): Pool {
       }
       if (text.includes('WITH RECURSIVE task_scope') &&
         text.includes('FROM task_team_assignments tta')) {
-        return ['ACCEPTED', 'IN_PROGRESS'].includes(state.assignmentStatus)
+        const hasLeaderResponsibility =
+          state.rootTaskTeamLeaderId === users.leader.id ||
+          state.taskAssignees.some((assignee) =>
+            assignee.taskId === taskId &&
+            assignee.userId === users.leader.id &&
+            assignee.teamId === teamId &&
+            ['assigned', 'in_progress'].includes(assignee.status),
+          )
+        return hasLeaderResponsibility &&
+          ['ACCEPTED', 'IN_PROGRESS'].includes(state.assignmentStatus)
           ? {
               rows: [{
                 team_id: teamId,
@@ -444,7 +453,16 @@ function createPool(state: State): Pool {
         }
       }
       if (text.includes('WITH RECURSIVE ancestor_tasks')) {
-        return ['ACCEPTED', 'IN_PROGRESS'].includes(state.assignmentStatus)
+        const hasLeaderResponsibility =
+          state.rootTaskTeamLeaderId === users.leader.id ||
+          state.taskAssignees.some((assignee) =>
+            assignee.taskId === taskId &&
+            assignee.userId === users.leader.id &&
+            assignee.teamId === teamId &&
+            ['assigned', 'in_progress'].includes(assignee.status),
+          )
+        return hasLeaderResponsibility &&
+          ['ACCEPTED', 'IN_PROGRESS'].includes(state.assignmentStatus)
           ? { rows: [{ team_id: teamId }], rowCount: 1 }
           : { rows: [], rowCount: 0 }
       }
@@ -696,6 +714,7 @@ describe('Task Team Assignment APIs', () => {
 
   it('lets a Project Team Leader assign a second-level child within the inherited Team scope', async () => {
     server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.rootTaskTeamLeaderId = users.leader.id
     server.state.taskCreated = false
     server.state.teamAssignees = []
     server.state.teamAssigneeRows = []
@@ -734,10 +753,12 @@ describe('Task Team Assignment APIs', () => {
       groupId: 'c17f8fa0-7f6b-4df2-85a4-bab57e976530',
       teamId,
     }])
+    server.state.rootTaskTeamLeaderId = null
   })
 
   it('creates a multi-level subtask assigned to an active member of the inherited Team', async () => {
     server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.rootTaskTeamLeaderId = users.leader.id
     server.state.taskCreated = false
     server.state.teamAssignees = []
     server.state.teamAssigneeRows = []
@@ -767,10 +788,12 @@ describe('Task Team Assignment APIs', () => {
       groupId: teamId,
       teamId,
     }])
+    server.state.rootTaskTeamLeaderId = null
   })
 
   it('allows the Project Manager to create an inherited Team subtask without Group membership', async () => {
     server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.rootTaskTeamLeaderId = users.leader.id
     server.state.managerGroupMember = false
     server.state.taskCreated = false
     server.state.teamAssignees = []
@@ -802,11 +825,13 @@ describe('Task Team Assignment APIs', () => {
       }])
     } finally {
       server.state.managerGroupMember = true
+      server.state.rootTaskTeamLeaderId = null
     }
   })
 
   it('allows a Project Team Leader with Project Member access to edit its Team Task', async () => {
     server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.rootTaskTeamLeaderId = users.leader.id
     const response = await requestAs(
       users.leader.id,
       `/api/groups/${teamId}/tasks/${taskId}`,
@@ -819,6 +844,24 @@ describe('Task Team Assignment APIs', () => {
 
     assert.equal(response.status, 200)
     assert.equal((await response.json()).task.title, 'Updated by Team Leader')
+    server.state.rootTaskTeamLeaderId = null
+  })
+
+  it('does not grant Team Leader authority from Project Team membership alone', async () => {
+    server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.rootTaskTeamLeaderId = null
+    server.state.taskAssignees = []
+    const response = await requestAs(
+      users.leader.id,
+      `/api/groups/${teamId}/tasks/${taskId}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Membership is not responsibility' }),
+      },
+    )
+
+    assert.equal(response.status, 403)
   })
 
   it('allows the Project Manager to edit Project Tasks without Group membership', async () => {
@@ -855,10 +898,12 @@ describe('Task Team Assignment APIs', () => {
     )
 
     assert.equal(response.status, 403)
+    server.state.rootTaskTeamLeaderId = null
   })
 
   it('rejects a second-level Team child assignee from another Team', async () => {
     server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.rootTaskTeamLeaderId = users.leader.id
     server.state.taskCreated = false
     server.state.teamAssignees = []
     server.state.teamAssigneeRows = []
@@ -892,6 +937,7 @@ describe('Task Team Assignment APIs', () => {
     assert.equal(response.status, 400)
     assert.equal(server.state.taskCreated, true)
     assert.deepEqual(server.state.teamAssigneeRows, [])
+    server.state.rootTaskTeamLeaderId = null
   })
 
   it('does not create a Task when no accepted active Project Team is available', async () => {
@@ -1350,6 +1396,7 @@ describe('Task Team Assignment APIs', () => {
   })
 
   it('Project Team Leader assigns only valid Project Team Members', async () => {
+    server.state.rootTaskTeamLeaderId = users.leader.id
     const memberCannotReassign = await requestAs(
       users.member.id,
       `/api/groups/${teamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
@@ -1439,6 +1486,7 @@ describe('Task Team Assignment APIs', () => {
         },
       ],
     )
+    server.state.rootTaskTeamLeaderId = null
   })
 
   it('keeps direct assignment independent from Team Assignment', async () => {
@@ -1544,10 +1592,23 @@ describe('Task Team Assignment APIs', () => {
 
   it('allows the Project Manager to reassign Team members without transferring Team Leader responsibility', async () => {
     server.state.assignmentStatus = 'IN_PROGRESS'
+    server.state.rootTaskTeamLeaderId = users.leader.id
     server.state.managerGroupMember = false
     server.state.teamAssignees = [users.leader.id]
     server.state.teamAssigneeRows = []
     try {
+      const leaderReassignment = await requestAs(
+        users.leader.id,
+        `/api/groups/${teamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ assigneeUserIds: [users.member.id] }),
+        },
+      )
+      assert.equal(leaderReassignment.status, 403)
+      assert.deepEqual(server.state.teamAssignees, [users.leader.id])
+
       const removeLeader = await requestAs(
         users.manager.id,
         `/api/groups/${teamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
@@ -1576,6 +1637,7 @@ describe('Task Team Assignment APIs', () => {
       assert.deepEqual(server.state.teamAssignees.sort(), [users.leader.id, users.member.id].sort())
     } finally {
       server.state.managerGroupMember = true
+      server.state.rootTaskTeamLeaderId = null
     }
   })
 })

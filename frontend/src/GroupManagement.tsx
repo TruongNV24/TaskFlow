@@ -216,10 +216,18 @@ function taskTeamAssignmentsLeader(
   tasksById: Map<string, GroupTask>,
 ): boolean {
   const assignment = nearestActiveTeamAssignment(task, tasksById)
-  return Boolean(assignment && projectTeams.some((team) =>
-    team.team_id === assignment.team_id &&
-    team.project_team_leader_user_id === userId,
-  ))
+  if (!assignment) return false
+  const team = projectTeams.find((item) =>
+    item.team_id === assignment.team_id &&
+    item.project_team_leader_user_id === userId,
+  )
+  const responsibility = tasksById.get(assignment.task_id)?.assignees.some((assignee) =>
+    assignee.id === userId &&
+    assignee.team_id === assignment.team_id &&
+    assignee.assignment_kind === 'team' &&
+    ['assigned', 'in_progress'].includes(assignee.status),
+  )
+  return Boolean(team && responsibility)
 }
 
 function readApiError(response: Response, fallback: string) {
@@ -1263,7 +1271,15 @@ export default function GroupManagement({
           ? nearestActiveTeamAssignment(existingTask, tasksById)
           : undefined
         const teamId = teamAssignment?.team_id ?? taskForm.teamId
-        const response = teamId && selectedProject
+        const switchingTeamTaskToDirect = Boolean(
+          selectedProject &&
+          existingTask &&
+          teamAssignment?.task_id === existingTask.id &&
+          taskForm.assignmentKind === 'direct',
+        )
+        const response = teamId &&
+          selectedProject &&
+          taskForm.assignmentKind === 'team'
           ? await fetch(
               `/api/groups/${teamId}/projects/${selectedProject.id}/tasks/${editingTaskId}/team-assignees`,
               {
@@ -1280,6 +1296,9 @@ export default function GroupManagement({
               body: JSON.stringify({
                 assigneeUserIds: selectedAssigneeUserIds,
                 assignmentKind: selectedProject ? 'direct' : 'legacy',
+                ...(switchingTeamTaskToDirect
+                  ? { assignmentModeTransition: 'team-to-direct' }
+                  : {}),
               }),
             })
         if (!response.ok) {
@@ -1631,17 +1650,6 @@ export default function GroupManagement({
     const availableMembers = assigningTeamMembers ??
       (selectedProject ? independentProjectMembers : members)
     const inheritsTeamAssignment = Boolean(inheritedTeamAssignment)
-    const selectingProjectAssignment = Boolean(
-      selectedProject && taskEditorMode === 'create' && !inheritsTeamAssignment,
-    )
-    const showDirectAssignees =
-      taskEditorMode !== 'edit' &&
-      (!selectedProject ||
-        creatingInheritedTeamTask ||
-        (!inheritsTeamAssignment &&
-          (!selectingProjectAssignment || taskForm.assignmentKind === 'direct')))
-    const showTeamSelector =
-      Boolean(selectedProject && selectingProjectAssignment && taskForm.assignmentKind === 'team')
     const canEditFields = taskEditorMode !== 'assign'
     const editingTask = taskEditorMode === 'edit' && editingTaskId
       ? [...groupTasks, ...projectTasks].find((task) => task.id === editingTaskId)
@@ -1652,9 +1660,36 @@ export default function GroupManagement({
     const assignmentForTask = assigningTask
       ? nearestActiveTeamAssignment(assigningTask, tasksById)
       : undefined
+    const canTransitionRootTeamToDirect = Boolean(
+      selectedProject?.is_project_manager === true &&
+      taskEditorMode === 'assign' &&
+      assigningTask &&
+      assigningTask.parent_task_id === null &&
+      assignmentForTask?.task_id === assigningTask.id,
+    )
+    const selectingProjectAssignment = Boolean(
+      selectedProject && (
+        (taskEditorMode === 'create' && !inheritsTeamAssignment) ||
+        canTransitionRootTeamToDirect
+      ),
+    )
+    const showDirectAssignees =
+      taskEditorMode !== 'edit' &&
+      (!selectedProject ||
+        creatingInheritedTeamTask ||
+        (canTransitionRootTeamToDirect && taskForm.assignmentKind === 'direct') ||
+        (!inheritsTeamAssignment &&
+          (!selectingProjectAssignment || taskForm.assignmentKind === 'direct')))
+    const showTeamSelector = Boolean(
+      selectedProject &&
+      taskEditorMode === 'create' &&
+      selectingProjectAssignment &&
+      taskForm.assignmentKind === 'team',
+    )
     const requiredTeamLeaderId =
       assigningTask &&
-      assignmentForTask?.task_id === assigningTask.id
+      assignmentForTask?.task_id === assigningTask.id &&
+      taskForm.assignmentKind === 'team'
         ? projectTeams.find((team) => team.team_id === assignmentForTask.team_id)
           ?.project_team_leader_user_id ?? null
         : null
@@ -1754,13 +1789,17 @@ export default function GroupManagement({
                     ...current,
                     assignmentKind,
                     assigneeUserIds: assignmentKind === 'direct'
-                      ? current.assigneeUserIds
+                      ? current.assignmentKind === 'team'
+                        ? []
+                        : current.assigneeUserIds
                       : [],
                     teamId: assignmentKind === 'team' ? current.teamId : '',
                   }))
                 }}
               >
-                <option value="none">Công việc chung của Project</option>
+                {!canTransitionRootTeamToDirect && (
+                  <option value="none">Công việc chung của Project</option>
+                )}
                 <option value="direct">Giao trực tiếp cho cá nhân</option>
                 {selectedProject?.is_project_manager === true && (
                   <option value="team">Giao cho Project Team</option>
@@ -1966,14 +2005,36 @@ export default function GroupManagement({
       const taskTeamLeader = selectedProject
         ? taskTeamAssignmentsLeader(task, projectTeams, user.id, tasksById)
         : false
-      const canManageTask = selectedProject
-        ? projectCanManage || taskTeamLeader
-        : canManageGroup
-      const directAssignees = task.assignees.filter((assignee) =>
+      const hasIndependentAssignees = task.assignees.some((assignee) =>
         assignee.assignment_kind !== 'team',
       )
+      const canManageTask = selectedProject
+        ? projectCanManage || (taskTeamLeader && !hasIndependentAssignees)
+        : canManageGroup
+      const canReassignTask = canManageTask && (
+        !selectedProject ||
+        projectCanManage ||
+        task.parent_task_id !== null ||
+        !taskTeamLeader
+      )
+      const inheritedTeamAssignment = task.parent_task_id
+        ? nearestActiveTeamAssignment(task, tasksById)
+        : undefined
+      const directAssignees = task.assignees.filter((assignee) =>
+        assignee.assignment_kind !== 'team' ||
+        Boolean(
+          task.parent_task_id &&
+          inheritedTeamAssignment &&
+          assignee.team_id === inheritedTeamAssignment.team_id,
+        ),
+      )
       const teamAssignees = task.assignees.filter((assignee) =>
-        assignee.assignment_kind === 'team',
+        assignee.assignment_kind === 'team' &&
+        !(
+          task.parent_task_id &&
+          inheritedTeamAssignment &&
+          assignee.team_id === inheritedTeamAssignment.team_id
+        ),
       )
       const teamAssigneeName = teamAssignees[0]?.team_id
         ? projectTeams.find((team) => team.team_id === teamAssignees[0]?.team_id)?.team_name
@@ -2168,7 +2229,9 @@ export default function GroupManagement({
                     {selectedProject && (
                       <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('create', undefined, task)}>+ Công việc con</button>
                     )}
-                    <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('assign', task)}>Giao lại</button>
+                    {canReassignTask && (
+                      <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('assign', task)}>Giao lại</button>
+                    )}
                     <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('edit', task)}>Chỉnh sửa</button>
                     <button type="button" className="button button--secondary button--small" onClick={() => void archiveTask(task)}>Lưu trữ</button>
                   </>
@@ -2176,6 +2239,15 @@ export default function GroupManagement({
               </>
             )}
           </div>
+          {selectedProject &&
+            !task.parent_task_id &&
+            hasRootTeamAssignment &&
+            taskTeamLeader &&
+            !projectCanManage && (
+            <p className="empty-state-copy">
+              Chỉ Project Manager mới được thay đổi phân công của Task gốc; Team Leader có thể quản lý và phân công các công việc con.
+            </p>
+          )}
           {hasChildren && !collapsed && (
             <div
               className="group-task-children"
