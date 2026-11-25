@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import ProjectTeams from './ProjectTeams.js'
 import TaskTeamAssignments, { type ProjectTeamSummary } from './TaskTeamAssignments.js'
@@ -338,6 +338,116 @@ function getGroupRoute(pathname: string): { groupId: string; projectId?: string 
   return groupMatch?.[1]
     ? { groupId: decodeURIComponent(groupMatch[1]) }
     : null
+}
+
+function TaskActionMenu({ label, children }: { label: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const [position, setPosition] = useState({ left: 0, top: 0, maxHeight: 0, ready: false })
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    if (!open) return
+
+    function updatePosition() {
+      const trigger = triggerRef.current
+      const menu = menuRef.current
+      if (!trigger || !menu) return
+
+      const anchor = trigger.getBoundingClientRect()
+      if (anchor.bottom <= 0 || anchor.top >= window.innerHeight) {
+        setOpen(false)
+        return
+      }
+
+      const gap = 4
+      const margin = 8
+      const above = Math.max(0, anchor.top - gap - margin)
+      const below = Math.max(0, window.innerHeight - anchor.bottom - gap - margin)
+      const openAbove = below < menu.scrollHeight && above > below
+      const availableHeight = openAbove ? above : below
+      const menuHeight = Math.min(menu.scrollHeight, availableHeight)
+      const left = Math.max(
+        margin,
+        Math.min(anchor.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - margin),
+      )
+      const top = openAbove
+        ? anchor.top - gap - menuHeight
+        : anchor.bottom + gap
+
+      setPosition({ left, top, maxHeight: availableHeight, ready: true })
+    }
+
+    function closeFromOutside(event: PointerEvent) {
+      const target = event.target
+      if (
+        target instanceof Node &&
+        !triggerRef.current?.contains(target) &&
+        !menuRef.current?.contains(target)
+      ) {
+        setOpen(false)
+      }
+    }
+
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      setOpen(false)
+      triggerRef.current?.focus({ preventScroll: true })
+    }
+
+    updatePosition()
+    menuRef.current?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true })
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
+    document.addEventListener('pointerdown', closeFromOutside)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
+      document.removeEventListener('pointerdown', closeFromOutside)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [open])
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="task-action-trigger"
+        aria-label={`Thao tác cho ${label}`}
+        aria-haspopup="true"
+        aria-expanded={open}
+        onClick={() => {
+          if (!open) setPosition((current) => ({ ...current, ready: false }))
+          setOpen((current) => !current)
+        }}
+      >
+        ⋯
+      </button>
+      {open && createPortal(
+        <div
+          ref={menuRef}
+          className="task-action-menu"
+          role="group"
+          aria-label={`Thao tác cho ${label}`}
+          style={{
+            left: position.left,
+            top: position.top,
+            maxHeight: position.maxHeight,
+            visibility: position.ready ? 'visible' : 'hidden',
+          }}
+          onClick={(event) => {
+            if (event.target instanceof HTMLButtonElement) setOpen(false)
+          }}
+        >
+          <div className="task-action-menu__items">{children}</div>
+        </div>,
+        document.body,
+      )}
+    </>
+  )
 }
 
 export default function GroupManagement({
@@ -2068,7 +2178,7 @@ export default function GroupManagement({
               )}
               <div>
                 <h3>{task.title}</h3>
-                <p>{task.description || 'Không có mô tả'}</p>
+                {task.description && <p>{task.description}</p>}
               </div>
             </div>
             <span className={`pill pill--status task-status--${displayStatus}`}>{taskStatusLabels[displayStatus]}</span>
@@ -2086,9 +2196,7 @@ export default function GroupManagement({
           <div className="task-assignees">
             <strong>Direct Assignee ({directAssignees.length})</strong>
             {directAssignees.length === 0 ? (
-              <p className="empty-state-copy">
-                Chưa có phân công trực tiếp cho cá nhân. Phân công Team được hiển thị riêng bên dưới.
-              </p>
+              <p className="empty-state-copy">Chưa có phân công cá nhân.</p>
             ) : directAssignees.map((assignee) => (
               <div className="task-assignee-row" key={assignee.id}>
                 <span>{assignee.display_name || assignee.email}<small>{assignee.email}</small></span>
@@ -2222,21 +2330,17 @@ export default function GroupManagement({
                 </button>
               )
             ) : (
-              <>
-                <button type="button" className="button button--secondary button--small" onClick={() => void openComments(task)}>Bình luận</button>
-                {canManageTask && (
-                  <>
-                    {selectedProject && (
-                      <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('create', undefined, task)}>+ Công việc con</button>
-                    )}
-                    {canReassignTask && (
-                      <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('assign', task)}>Giao lại</button>
-                    )}
-                    <button type="button" className="button button--secondary button--small" onClick={() => openTaskEditor('edit', task)}>Chỉnh sửa</button>
-                    <button type="button" className="button button--secondary button--small" onClick={() => void archiveTask(task)}>Lưu trữ</button>
-                  </>
-                )}
-              </>
+              <TaskActionMenu label={task.title}>
+                  <button type="button" onClick={() => void openComments(task)}>Bình luận</button>
+                  {canManageTask && (
+                    <>
+                      {selectedProject && <button type="button" onClick={() => openTaskEditor('create', undefined, task)}>Tạo công việc con</button>}
+                      {canReassignTask && <button type="button" onClick={() => openTaskEditor('assign', task)}>Giao lại</button>}
+                      <button type="button" onClick={() => openTaskEditor('edit', task)}>Chỉnh sửa</button>
+                      <button type="button" onClick={() => void archiveTask(task)}>Lưu trữ</button>
+                    </>
+                  )}
+              </TaskActionMenu>
             )}
           </div>
           {selectedProject &&
@@ -2249,10 +2353,7 @@ export default function GroupManagement({
             </p>
           )}
           {hasChildren && !collapsed && (
-            <div
-              className="group-task-children"
-              style={{ paddingLeft: `${Math.min((depth + 1) * 16, 96)}px` }}
-            >
+            <div className="group-task-children" style={{ paddingLeft: `${Math.min((depth + 1) * 12, 72)}px` }}>
               {[...children]
                 .sort((first, second) => Number(first.status === 'done') - Number(second.status === 'done'))
                 .map((child) => renderTaskCard(child, depth + 1))}
