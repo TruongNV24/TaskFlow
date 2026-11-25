@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import AiChatWidget from './AiChatWidget.js'
 import MyTasks from './MyTasks.js'
 import './App.css'
 
@@ -335,11 +336,14 @@ function App() {
 
   if (sessionStatus === 'authenticated' && user) {
     return (
-      <MyTasks
-        user={user}
-        onLogout={() => void handleLogout()}
-        logoutBusy={isSubmitting}
-      />
+      <>
+        <MyTasks
+          user={user}
+          onLogout={() => void handleLogout()}
+          logoutBusy={isSubmitting}
+        />
+        <AiChatWidget />
+      </>
     )
   }
 

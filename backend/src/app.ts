@@ -7,6 +7,10 @@ import type { Pool } from 'pg'
 import { createAuthRouter } from './auth-routes.js'
 import { createAuthService, type AuthService } from './auth.js'
 import {
+  createAiChatRouter,
+  type AiChatCompletion,
+} from './ai-chat-routes.js'
+import {
   checkDatabaseReadiness,
   getCurrentDatabaseName,
   getDatabasePool,
@@ -29,6 +33,8 @@ export interface AppOptions {
   pool?: Pool
   loginRateLimitMax?: number
   sessionMaxAgeMs?: number
+  aiChatComplete?: AiChatCompletion
+  aiChatRateLimitMax?: number
 }
 
 function getFrontendOrigin(environment: NodeJS.ProcessEnv): string {
@@ -234,6 +240,16 @@ export function createApp(options: AppOptions = {}) {
         returnVerificationLink,
       },
     ),
+  )
+
+  app.use(
+    '/api/ai',
+    createAiChatRouter(authService, cookieOptions, {
+      apiKey: environment.OPENAI_API_KEY,
+      model: environment.OPENAI_MODEL,
+      complete: options.aiChatComplete,
+      rateLimitMax: options.aiChatRateLimitMax,
+    }),
   )
 
   if (pool) {

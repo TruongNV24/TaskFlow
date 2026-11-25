@@ -145,6 +145,17 @@ The browser receives only an `HttpOnly`, `SameSite=Lax` session cookie; the sess
 
 The existing local database initially has no user accounts. Registration and email verification are implemented, but no default account or password is created.
 
+## TaskFlow AI Assistant
+
+The signed-in workspace includes a floating AI assistant for task management, project planning, task breakdown, prioritization, and report writing in Vietnamese or English. It answers from the conversation only; it cannot access or change TaskFlow tasks, projects, or databases. Conversation history stays in the browser's memory and is cleared when the page is reloaded.
+
+Configure these values in `backend\.env` to enable responses:
+
+- `OPENAI_API_KEY`: API key for the OpenAI API. Keep this value only on the backend; it is never sent to the frontend.
+- `OPENAI_MODEL`: OpenAI model name. Defaults to `gpt-4o-mini` if omitted.
+
+`POST /api/ai/chat` accepts `{ "message": "...", "history": [] }` and returns `{ "reply": "..." }`. It requires an active TaskFlow session and is rate-limited per client IP in each backend process. Requests with invalid or oversized message/history input are rejected. No database or task mutations are performed.
+
 ## Personal task page
 
 After signing in, the home page shows **Công việc của tôi**. It supports creating, editing, starting, completing/reopening, and archiving personal tasks, with server-side search, status/priority filters, due-date views, sorting, pagination, and counts. Personal task queries are scoped to the current session owner and exclude group tasks; the API does not accept a client-supplied owner ID. The today view uses the browser's local timezone. Archiving sets `archived_at` and preserves related task history. Planned `start_date` is a date-only value, while `started_at` records the actual start time; `due_at` remains the existing completion deadline. Starting a task records `started_at`, completing records `completed_at`, and reopening preserves the previous completion timestamp.
@@ -170,7 +181,7 @@ The login card also provides account registration. `POST /api/auth/register` acc
 
 For local development, registration works without SMTP by returning a verification link in the form response. This development-only behavior is enabled by `DEV_EMAIL_MODE=link` (the default) and is restricted to a loopback frontend origin; the link is not returned in production. Set `DEV_EMAIL_MODE=disabled` to turn off this local shortcut. For Internet deployments, configure SMTP delivery in `backend\.env`: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SECURE`, and `MAIL_FROM` must all be set. `SMTP_SECURE=true` uses direct TLS; set it to `false` for SMTP submission with required STARTTLS. Use credentials for a mail provider or development SMTP capture service. If SMTP is not configured outside local development, registration responds that it is unavailable. Verification tokens are random and only their SHA-256 hashes are stored in PostgreSQL. The verification token is placed in the URL fragment so it is not sent in normal HTTP requests or referrer headers.
 
-The `backend\.env.example` includes the required variable names: `SESSION_SECRET`, `FRONTEND_ORIGIN`, `TRUST_PROXY`, `NODE_ENV`, `DEV_EMAIL_MODE`, the existing `PORT` / `DB_*` settings, and SMTP settings. Never include secret values in logs or source control.
+The `backend\.env.example` includes the required variable names: `SESSION_SECRET`, `FRONTEND_ORIGIN`, `TRUST_PROXY`, `NODE_ENV`, `DEV_EMAIL_MODE`, `OPENAI_API_KEY`, `OPENAI_MODEL`, the existing `PORT` / `DB_*` settings, and SMTP settings. Never include secret values in logs or source control.
 
 ## Tests and builds
 
