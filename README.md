@@ -151,8 +151,8 @@ The signed-in workspace includes a floating AI assistant for task management, pr
 
 Configure these values in `backend\.env` to enable responses:
 
-- `OPENAI_API_KEY`: API key for the OpenAI API. Keep this value only on the backend; it is never sent to the frontend.
-- `OPENAI_MODEL`: OpenAI model name. Defaults to `gpt-4o-mini` if omitted.
+- `GEMINI_API_KEY`: API key for the Gemini Developer API. Keep this value only on the backend; it is never sent to the frontend.
+- `GEMINI_MODEL`: Gemini model name. Defaults to `gemini-3.5-flash-lite` if omitted.
 
 `POST /api/ai/chat` accepts `{ "message": "...", "history": [] }` and returns `{ "reply": "..." }`. It requires an active TaskFlow session and is rate-limited per client IP in each backend process. Requests with invalid or oversized message/history input are rejected. No database or task mutations are performed.
 
@@ -181,7 +181,7 @@ The login card also provides account registration. `POST /api/auth/register` acc
 
 For local development, registration works without SMTP by returning a verification link in the form response. This development-only behavior is enabled by `DEV_EMAIL_MODE=link` (the default) and is restricted to a loopback frontend origin; the link is not returned in production. Set `DEV_EMAIL_MODE=disabled` to turn off this local shortcut. For Internet deployments, configure SMTP delivery in `backend\.env`: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SECURE`, and `MAIL_FROM` must all be set. `SMTP_SECURE=true` uses direct TLS; set it to `false` for SMTP submission with required STARTTLS. Use credentials for a mail provider or development SMTP capture service. If SMTP is not configured outside local development, registration responds that it is unavailable. Verification tokens are random and only their SHA-256 hashes are stored in PostgreSQL. The verification token is placed in the URL fragment so it is not sent in normal HTTP requests or referrer headers.
 
-The `backend\.env.example` includes the required variable names: `SESSION_SECRET`, `FRONTEND_ORIGIN`, `TRUST_PROXY`, `NODE_ENV`, `DEV_EMAIL_MODE`, `OPENAI_API_KEY`, `OPENAI_MODEL`, the existing `PORT` / `DB_*` settings, and SMTP settings. Never include secret values in logs or source control.
+The `backend\.env.example` includes the required variable names: `SESSION_SECRET`, `FRONTEND_ORIGIN`, `TRUST_PROXY`, `NODE_ENV`, `DEV_EMAIL_MODE`, `GEMINI_API_KEY`, `GEMINI_MODEL`, the existing `PORT` / `DB_*` settings, and SMTP settings. Never include secret values in logs or source control.
 
 ## Tests and builds
 

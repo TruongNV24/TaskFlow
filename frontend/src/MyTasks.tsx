@@ -703,16 +703,48 @@ export default function MyTasks({
         const data = JSON.parse(event.data) as {
           event: string
           notification?: {
+            id?: string
+            read_at?: string | null
             payload?: Record<string, unknown>
           }
+          notificationIds?: string[]
         }
         if (data.event === 'notification') {
+          const notification = data.notification
           const title =
-            typeof data.notification?.payload?.title === 'string'
-              ? data.notification.payload.title
+            typeof notification?.payload?.title === 'string'
+              ? notification.payload.title
               : 'Bạn có thông báo mới'
+          const body =
+            typeof notification?.payload?.message === 'string'
+              ? notification.payload.message
+              : typeof notification?.payload?.body === 'string'
+                ? notification.payload.body
+                : ''
+          if (
+            typeof notification?.id === 'string' &&
+            (notification.read_at === undefined ||
+              notification.read_at === null)
+          ) {
+            window.dispatchEvent(
+              new CustomEvent('taskflow-ai-notification', {
+                detail: {
+                  id: notification.id,
+                  title,
+                  body,
+                },
+              }),
+            )
+          }
           void refreshUnreadAndNotify(title)
         } else if (data.event === 'notifications-read') {
+          if (Array.isArray(data.notificationIds)) {
+            window.dispatchEvent(
+              new CustomEvent('taskflow-ai-notifications-read', {
+                detail: { notificationIds: data.notificationIds },
+              }),
+            )
+          }
           void refreshUnreadAndNotify()
         }
       } catch {

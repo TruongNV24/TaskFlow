@@ -6,7 +6,10 @@ import bcrypt from 'bcryptjs'
 import express from 'express'
 import session from 'express-session'
 import { createApp } from '../src/app.js'
-import type { AiChatCompletion } from '../src/ai-chat-routes.js'
+import {
+  getGeminiConfigurationStatus,
+  type AiChatCompletion,
+} from '../src/ai-chat-routes.js'
 import { createRequireAuth } from '../src/auth-routes.js'
 import type { AuthService, AuthenticatedUser } from '../src/auth.js'
 
@@ -32,6 +35,7 @@ async function startTestServer(options: {
   production?: boolean
   development?: boolean
   emailConfigured?: boolean
+  geminiApiKey?: string
   aiChatComplete?: AiChatCompletion
   aiChatRateLimitMax?: number
 } = {}): Promise<TestServer> {
@@ -77,6 +81,9 @@ async function startTestServer(options: {
         : 'test',
     SESSION_SECRET: sessionSecret,
     FRONTEND_ORIGIN: origin,
+    ...(options.geminiApiKey !== undefined
+      ? { GEMINI_API_KEY: options.geminiApiKey }
+      : {}),
     ...(options.emailConfigured === false
       ? {}
       : {
@@ -155,6 +162,23 @@ async function login(
 }
 
 describe('authentication API', () => {
+  it('reports Gemini configuration status without exposing values', () => {
+    assert.deepEqual(
+      getGeminiConfigurationStatus({
+        GEMINI_API_KEY: 'test-key',
+        GEMINI_MODEL: '',
+      }),
+      { apiKeyConfigured: true, modelConfigured: false },
+    )
+    assert.deepEqual(
+      getGeminiConfigurationStatus({
+        GEMINI_API_KEY: '   ',
+        GEMINI_MODEL: 'test-model',
+      }),
+      { apiKeyConfigured: false, modelConfigured: true },
+    )
+  })
+
   let server: TestServer
 
   before(async () => {
@@ -502,6 +526,60 @@ describe('authentication API', () => {
     assert.equal((await unavailable.json()).error, 'ai_unavailable')
   })
 
+  it('returns the configuration warning only when the Gemini key is missing', async () => {
+    const emptyKeyServer = await startTestServer({ geminiApiKey: '   ' })
+    const configuredKeyServer = await startTestServer({
+      geminiApiKey: 'test-gemini-key',
+    })
+    const emptyKeyCookie = cookieFrom(await login(emptyKeyServer))
+    const configuredKeyCookie = cookieFrom(await login(configuredKeyServer))
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async (input, init) => {
+      if (String(input).includes('/api/ai/chat')) {
+        return originalFetch(input, init)
+      }
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 400,
+            status: 'INVALID_ARGUMENT',
+            message: 'Test Gemini API response',
+          },
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+
+    try {
+      const requestChat = async (target: TestServer, cookie: string) => {
+        return fetch(`${target.baseUrl}/api/ai/chat`, {
+          method: 'POST',
+          headers: {
+            Origin: target.origin,
+            Cookie: cookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ message: 'Help me plan', history: [] }),
+        })
+      }
+
+      const missing = await requestChat(emptyKeyServer, emptyKeyCookie)
+      assert.equal(missing.status, 503)
+      assert.equal((await missing.json()).error, 'ai_unavailable')
+
+      const configured = await requestChat(
+        configuredKeyServer,
+        configuredKeyCookie,
+      )
+      assert.equal(configured.status, 502)
+      assert.equal((await configured.json()).error, 'ai_request_failed')
+    } finally {
+      globalThis.fetch = originalFetch
+      await emptyKeyServer.close()
+      await configuredKeyServer.close()
+    }
+  })
+
   it('validates chat input and returns a reply from the configured completion', async () => {
     let receivedInput: { message: string; history: Array<{ role: string; content: string }> } | null = null
     const chatServer = await startTestServer({
@@ -579,11 +657,37 @@ describe('authentication API', () => {
     }
   })
 
-  it('rate-limits AI requests and returns a safe error when completion fails', async () => {
+  it('logs safe Gemini diagnostics and returns a useful error when completion fails', async () => {
+    const apiKey = 'test-gemini-secret'
+    const diagnosticLogs: string[] = []
+    const originalConsoleError = console.error
+    console.error = (...args: unknown[]) => {
+      diagnosticLogs.push(
+        args
+          .map((value) =>
+            typeof value === 'string' ? value : JSON.stringify(value),
+          )
+          .join(' '),
+      )
+    }
     const failingServer = await startTestServer({
       aiChatRateLimitMax: 1,
+      geminiApiKey: apiKey,
       aiChatComplete: async () => {
-        throw new Error('private upstream details')
+        throw Object.assign(
+          new Error(`Upstream failure with key=${apiKey}`),
+          {
+            statusCode: 429,
+            body: JSON.stringify({
+              error: {
+                code: 429,
+                status: 'RESOURCE_EXHAUSTED',
+                message: `Quota exhausted; x-goog-api-key: ${apiKey}`,
+              },
+            }),
+            headers: { authorization: `Bearer ${apiKey}` },
+          },
+        )
       },
     })
 
@@ -602,10 +706,23 @@ describe('authentication API', () => {
 
       const failed = await send()
       assert.equal(failed.status, 502)
-      assert.equal((await failed.json()).error, 'ai_request_failed')
+      const body = await failed.json()
+      assert.equal(body.error, 'ai_request_failed')
+      assert.equal(
+        body.message,
+        'Gemini đang giới hạn yêu cầu (HTTP 429). Vui lòng thử lại sau.',
+      )
       const limited = await send()
       assert.equal(limited.status, 429)
+
+      const log = diagnosticLogs.join('\n')
+      assert.match(log, /"httpStatus":429/)
+      assert.match(log, /"errorCode":"RESOURCE_EXHAUSTED"/)
+      assert.match(log, /Quota exhausted/)
+      assert.doesNotMatch(log, new RegExp(apiKey))
+      assert.doesNotMatch(log, /authorization/i)
     } finally {
+      console.error = originalConsoleError
       await failingServer.close()
     }
   })

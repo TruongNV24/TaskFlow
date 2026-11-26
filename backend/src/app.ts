@@ -245,8 +245,8 @@ export function createApp(options: AppOptions = {}) {
   app.use(
     '/api/ai',
     createAiChatRouter(authService, cookieOptions, {
-      apiKey: environment.OPENAI_API_KEY,
-      model: environment.OPENAI_MODEL,
+      apiKey: environment.GEMINI_API_KEY,
+      model: environment.GEMINI_MODEL,
       complete: options.aiChatComplete,
       rateLimitMax: options.aiChatRateLimitMax,
     }),

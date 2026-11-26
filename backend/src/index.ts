@@ -6,8 +6,14 @@ import {
   getDatabasePool,
   verifyE2EDatabase,
 } from './database.js'
+import { getGeminiConfigurationStatus } from './ai-chat-routes.js'
 
 config({ path: fileURLToPath(new URL('../.env', import.meta.url)) })
+
+const geminiConfiguration = getGeminiConfigurationStatus(process.env)
+console.log(
+  `Gemini configuration: GEMINI_API_KEY=${geminiConfiguration.apiKeyConfigured ? 'configured' : 'missing'}, GEMINI_MODEL=${geminiConfiguration.modelConfigured ? 'configured' : 'default'}`,
+)
 
 const e2eMode = process.env.TASKFLOW_E2E_MODE === 'true'
 if (e2eMode) {
