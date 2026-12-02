@@ -249,6 +249,7 @@ export function createApp(options: AppOptions = {}) {
       model: environment.GEMINI_MODEL,
       complete: options.aiChatComplete,
       rateLimitMax: options.aiChatRateLimitMax,
+      pool,
     }),
   )
 
