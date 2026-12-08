@@ -339,6 +339,7 @@ function App() {
       <>
         <MyTasks
           user={user}
+          onUserUpdate={setUser}
           onLogout={() => void handleLogout()}
           logoutBusy={isSubmitting}
         />

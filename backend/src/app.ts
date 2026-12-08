@@ -21,6 +21,7 @@ import { createVerificationEmailSender } from './email.js'
 import { createGroupRouter } from './group-routes.js'
 import { createNotificationRouter } from './notification-routes.js'
 import { createProjectRouter } from './project-routes.js'
+import { createSettingsRouter } from './settings-routes.js'
 import { createTaskRouter } from './task-routes.js'
 
 const sessionCookieName = 'taskflow.sid'
@@ -273,6 +274,10 @@ export function createApp(options: AppOptions = {}) {
     app.use(
       '/api/notifications',
       createNotificationRouter(pool, authService, cookieOptions),
+    )
+    app.use(
+      '/api/settings',
+      createSettingsRouter(pool, authService, cookieOptions),
     )
     app.use(
       '/api/tasks',

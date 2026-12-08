@@ -233,6 +233,14 @@ export function createNotificationRouter(
          LEFT JOIN groups team_group ON team_group.id = pti.team_id
          LEFT JOIN users inviter ON inviter.id = gi.invited_by_user_id
          WHERE n.recipient_user_id = $1
+           AND NOT EXISTS (
+             SELECT 1
+             FROM notification_preferences preference
+             WHERE preference.user_id = n.recipient_user_id
+               AND preference.event_type = n.type
+               AND preference.channel = 'in_app'
+               AND preference.enabled = false
+           )
          ORDER BY n.created_at DESC
          LIMIT 100`,
         [userId],
@@ -240,7 +248,15 @@ export function createNotificationRouter(
       pool.query<{ unread_count: number }>(
         `SELECT count(*)::int AS unread_count
          FROM notifications
-         WHERE recipient_user_id = $1 AND read_at IS NULL`,
+         WHERE recipient_user_id = $1 AND read_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1
+             FROM notification_preferences preference
+             WHERE preference.user_id = notifications.recipient_user_id
+               AND preference.event_type = notifications.type
+               AND preference.channel = 'in_app'
+               AND preference.enabled = false
+           )`,
         [userId],
       ),
     ])

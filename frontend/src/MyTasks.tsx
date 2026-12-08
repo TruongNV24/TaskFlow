@@ -3,8 +3,11 @@ import Dashboard from './Dashboard.js'
 import GroupManagement from './GroupManagement.js'
 import NotificationCenter from './NotificationCenter.js'
 import PersonalProjects from './PersonalProjects.js'
+import SettingsPage from './SettingsPage.js'
+import { applyAppTheme, type AppTheme } from './settings-theme.js'
 import { localDateTimeToTimestamp, taskScheduleValidationError } from './task-time.js'
 import './Tasks.css'
+import './SettingsPage.css'
 
 interface User {
   id: string
@@ -532,13 +535,16 @@ function ArchiveConfirmation({
 
 export default function MyTasks({
   user,
+  onUserUpdate,
   onLogout,
   logoutBusy,
 }: {
   user: User
+  onUserUpdate: (user: User) => void
   onLogout: () => void
   logoutBusy: boolean
 }) {
+  const [theme, setTheme] = useState<AppTheme>('system')
   const [tasks, setTasks] = useState<Task[]>([])
   const [stats, setStats] = useState<TaskStats>({
     total: 0,
@@ -577,7 +583,9 @@ export default function MyTasks({
           ? 'tasks'
           : window.location.pathname === '/projects' || window.location.pathname.startsWith('/projects/')
             ? 'projects'
-          : 'dashboard',
+            : window.location.pathname === '/settings'
+              ? 'settings'
+              : 'dashboard',
   )
   const [unreadNotificationCount, setUnreadNotificationCount] = useState(0)
   const [groupToOpen, setGroupToOpen] = useState<string | null>(
@@ -606,6 +614,23 @@ export default function MyTasks({
   const loading = loadedQueryKey !== queryKey
   const loadError =
     loadErrorState?.queryKey === queryKey ? loadErrorState.message : ''
+
+  useEffect(() => {
+    let active = true
+    void fetch('/api/settings', { credentials: 'include' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await readApiError(response, 'Không thể tải giao diện tài khoản.'))
+        const result: { settings: { theme: AppTheme } } = await response.json()
+        if (active && ['light', 'dark', 'system'].includes(result.settings.theme)) {
+          setTheme(result.settings.theme)
+          applyAppTheme(result.settings.theme)
+        }
+      })
+      .catch((error: unknown) => {
+        console.error(getErrorMessage(error, 'Không thể tải giao diện tài khoản.'))
+      })
+    return () => { active = false }
+  }, [])
 
   const updateUnreadNotificationCount = useCallback((count: number) => {
     setUnreadNotificationCount(count)
@@ -638,6 +663,8 @@ export default function MyTasks({
         setSelectedNav('dashboard')
       } else if (window.location.pathname === '/tasks') {
         setSelectedNav('tasks')
+      } else if (window.location.pathname === '/settings') {
+        setSelectedNav('settings')
       } else if (
         window.location.pathname === '/projects' ||
         window.location.pathname.startsWith('/projects/')
@@ -1395,9 +1422,7 @@ export default function MyTasks({
               key={item.key}
               className={`sidebar-link${item.active ? ' sidebar-link--active' : ''}`}
               type="button"
-              disabled={item.key === 'settings' && !item.active}
               aria-current={item.active ? 'page' : undefined}
-              title={item.key === 'settings' ? 'Tính năng chưa khả dụng' : undefined}
               onClick={() => {
                 if (item.key === 'dashboard') {
                   setSelectedNav('dashboard')
@@ -1417,6 +1442,10 @@ export default function MyTasks({
                     window.history.pushState({}, '', '/groups')
                   }
                   setMobileNavOpen(false)
+                } else if (item.key === 'settings') {
+                  setSelectedNav('settings')
+                  window.history.pushState({}, '', '/settings')
+                  setMobileNavOpen(false)
                 }
               }}
             >
@@ -1425,7 +1454,7 @@ export default function MyTasks({
               {item.key === 'notifications' && unreadNotificationCount > 0 && (
                 <span className="invitation-count" aria-label={`${unreadNotificationCount} thông báo chưa đọc`}>{unreadNotificationCount}</span>
               )}
-              {!item.active && !['tasks', 'projects', 'groups', 'notifications'].includes(item.key) && <span className="coming-soon">Sắp có</span>}
+              {!item.active && !['dashboard', 'tasks', 'projects', 'groups', 'notifications', 'settings'].includes(item.key) && <span className="coming-soon">Sắp có</span>}
             </button>
           ))}
         </nav>
@@ -1450,7 +1479,15 @@ export default function MyTasks({
         </div>
       </aside>
 
-      {selectedNav === 'dashboard' ? (
+      {selectedNav === 'settings' ? (
+        <SettingsPage
+          user={user}
+          theme={theme}
+          onThemeChange={setTheme}
+          onUserUpdate={onUserUpdate}
+          onOpenNavigation={() => setMobileNavOpen(true)}
+        />
+      ) : selectedNav === 'dashboard' ? (
         <Dashboard
           user={user}
           onOpenTasks={() => setSelectedNav('tasks')}

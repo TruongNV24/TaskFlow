@@ -73,11 +73,7 @@ export class NotificationHub {
       recipientUserId: notification.recipient_user_id,
       type: notification.type,
     })
-    this.sendToUser(notification.recipient_user_id, {
-      event: 'notification',
-      notification,
-    })
-    void this.sendPush(notification).catch((error: unknown) => {
+    void this.deliverNotification(notification).catch((error: unknown) => {
       console.error(
         '[taskflow-push] dispatch_failed',
         this.getSafeErrorMetadata(error),
@@ -95,6 +91,24 @@ export class NotificationHub {
     for (const client of clients) {
       client.response.write(`data: ${JSON.stringify(payload)}\n\n`)
     }
+  }
+
+  private async deliverNotification(notification: NotificationEvent) {
+    const preference = await this.pool.query<{ enabled: boolean }>(
+      `SELECT enabled
+       FROM notification_preferences
+       WHERE user_id = $1 AND event_type = $2 AND channel = 'in_app'
+       LIMIT 1`,
+      [notification.recipient_user_id, notification.type],
+    )
+    if (preference.rows[0]?.enabled === false) {
+      return
+    }
+    this.sendToUser(notification.recipient_user_id, {
+      event: 'notification',
+      notification,
+    })
+    await this.sendPush(notification)
   }
 
   private async sendPush(notification: NotificationEvent) {
