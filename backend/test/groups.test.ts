@@ -171,6 +171,36 @@ describe('group API', () => {
     ])
   })
 
+  it('rejects group projects with past start dates or an end before the start', async () => {
+    const pastStart = new Date(Date.now() - 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10)
+    const laterStart = new Date(Date.now() + 72 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10)
+    const earlierEnd = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+    const createProject = (body: Record<string, unknown>) =>
+      fetch(`${server.baseUrl}/api/groups/${groupId}/projects`, {
+        method: 'POST',
+        headers: {
+          Cookie: server.cookie,
+          Origin: frontendOrigin,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      })
+
+    const past = await createProject({ name: 'Past project', startDate: pastStart })
+    const inverted = await createProject({
+      name: 'Inverted project',
+      startDate: laterStart,
+      dueAt: earlierEnd,
+    })
+
+    assert.equal(past.status, 400)
+    assert.equal(inverted.status, 400)
+  })
+
   it('keeps shared group tasks separate from each project task list', async () => {
     const requestTasks = (query = '') =>
       fetch(`${server.baseUrl}/api/groups/${groupId}/tasks${query}`, {

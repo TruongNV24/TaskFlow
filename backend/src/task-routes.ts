@@ -6,6 +6,7 @@ import { createRequireAuth } from './auth-routes.js'
 import {
   isValidDateOnly,
   isValidTimestamp,
+  projectScheduleValidationError,
   taskTimeValidationError,
 } from './task-time.js'
 
@@ -209,8 +210,7 @@ function parseProjectInput(
     if (body.dueAt !== null && !isValidTimestamp(body.dueAt)) {
       return { message: 'Thời hạn không hợp lệ.' }
     }
-    input.dueAt =
-      typeof body.dueAt === 'string' ? new Date(body.dueAt).toISOString() : null
+    input.dueAt = typeof body.dueAt === 'string' ? body.dueAt : null
   }
   if ('status' in body) {
     if (body.status !== 'active' && body.status !== 'completed') {
@@ -379,6 +379,14 @@ export function createTaskRouter(
           error: 'invalid_project',
           message: parsed.message ?? 'Dữ liệu dự án không hợp lệ.',
         })
+        return
+      }
+      const scheduleError = projectScheduleValidationError(
+        parsed.input.startDate,
+        parsed.input.dueAt,
+      )
+      if (scheduleError) {
+        response.status(400).json({ error: 'invalid_project', message: scheduleError })
         return
       }
       const result = await pool.query(

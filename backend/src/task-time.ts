@@ -8,6 +8,20 @@ export interface ExistingTaskTime {
   due_at?: Date | string | null
 }
 
+export function projectScheduleValidationError(
+  startDate: string | null | undefined,
+  dueAt: string | null | undefined,
+  now = new Date(),
+): string | null {
+  if (startDate && startDate < now.toISOString().slice(0, 10)) {
+    return 'Ngày bắt đầu dự án không được nằm trong quá khứ.'
+  }
+  if (startDate && dueAt && dueAt.slice(0, 10) < startDate) {
+    return 'Ngày kết thúc dự án không được trước ngày bắt đầu.'
+  }
+  return null
+}
+
 export function isValidDateOnly(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     return false

@@ -877,6 +877,26 @@ export default function GroupManagement({
   async function handleSaveProject(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!selectedGroupId || !projectForm.name.trim()) return
+    const today = utcDateKey()
+    const originalStartDate = selectedProject?.start_date?.slice(0, 10) ?? ''
+    const originalDueAt = dateTimeInputValue(selectedProject?.due_at ?? null)
+    if (
+      projectForm.startDate &&
+      projectForm.startDate < today &&
+      projectForm.startDate !== originalStartDate
+    ) {
+      setDetailError('Ngày bắt đầu dự án không được nằm trong quá khứ.')
+      return
+    }
+    if (
+      projectForm.startDate &&
+      projectForm.dueAt &&
+      projectForm.dueAt.slice(0, 10) < projectForm.startDate &&
+      (projectForm.startDate !== originalStartDate || projectForm.dueAt !== originalDueAt)
+    ) {
+      setDetailError('Ngày kết thúc dự án không được trước ngày bắt đầu.')
+      return
+    }
     setSavingProject(true)
     setDetailError('')
     try {
@@ -893,7 +913,7 @@ export default function GroupManagement({
             name: projectForm.name.trim(),
             description: projectForm.description.trim() || null,
             startDate: projectForm.startDate || null,
-            dueAt: projectForm.dueAt ? new Date(projectForm.dueAt).toISOString() : null,
+            dueAt: projectForm.dueAt ? localDateTimeToTimestamp(projectForm.dueAt) : null,
           }),
         },
       )
@@ -2516,9 +2536,9 @@ export default function GroupManagement({
                 <label htmlFor="project-description">Mô tả</label>
                 <textarea id="project-description" rows={3} maxLength={2000} value={projectForm.description} onChange={(event) => setProjectForm((current) => ({ ...current, description: event.target.value }))} />
                 <label htmlFor="project-start-date">Ngày bắt đầu</label>
-                <input id="project-start-date" type="date" value={projectForm.startDate} onChange={(event) => setProjectForm((current) => ({ ...current, startDate: event.target.value }))} />
+                <input id="project-start-date" type="date" min={selectedProject?.start_date && selectedProject.start_date.slice(0, 10) < utcDateKey() ? selectedProject.start_date.slice(0, 10) : utcDateKey()} value={projectForm.startDate} onChange={(event) => setProjectForm((current) => ({ ...current, startDate: event.target.value }))} />
                 <label htmlFor="project-due-date">Hạn hoàn thành</label>
-                <input id="project-due-date" type="datetime-local" value={projectForm.dueAt} onChange={(event) => setProjectForm((current) => ({ ...current, dueAt: event.target.value }))} />
+                <input id="project-due-date" type="datetime-local" min={projectForm.startDate ? `${projectForm.startDate}T00:00` : undefined} value={projectForm.dueAt} onChange={(event) => setProjectForm((current) => ({ ...current, dueAt: event.target.value }))} />
                 <div className="dialog-actions">
                   <button type="button" className="button button--secondary" onClick={() => setShowProjectForm(false)}>Hủy</button>
                   <button type="submit" className="button button--primary" disabled={savingProject}>{savingProject ? 'Đang lưu…' : 'Lưu project'}</button>
@@ -2931,9 +2951,9 @@ export default function GroupManagement({
                   <label htmlFor="project-description">Mô tả</label>
                   <textarea id="project-description" rows={3} maxLength={2000} value={projectForm.description} onChange={(event) => setProjectForm((current) => ({ ...current, description: event.target.value }))} />
                   <label htmlFor="project-start-date">Ngày bắt đầu</label>
-                  <input id="project-start-date" type="date" value={projectForm.startDate} onChange={(event) => setProjectForm((current) => ({ ...current, startDate: event.target.value }))} />
+                  <input id="project-start-date" type="date" min={utcDateKey()} value={projectForm.startDate} onChange={(event) => setProjectForm((current) => ({ ...current, startDate: event.target.value }))} />
                   <label htmlFor="project-due-date">Hạn hoàn thành</label>
-                  <input id="project-due-date" type="datetime-local" value={projectForm.dueAt} onChange={(event) => setProjectForm((current) => ({ ...current, dueAt: event.target.value }))} />
+                  <input id="project-due-date" type="datetime-local" min={projectForm.startDate ? `${projectForm.startDate}T00:00` : undefined} value={projectForm.dueAt} onChange={(event) => setProjectForm((current) => ({ ...current, dueAt: event.target.value }))} />
                   {detailError && <p className="field-error" role="alert">{detailError}</p>}
                   <div className="dialog-actions">
                     <button type="button" className="button button--secondary" onClick={() => setShowProjectForm(false)}>Hủy</button>

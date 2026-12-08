@@ -4,7 +4,11 @@ import type { Request, Response } from 'express'
 import type { Pool, PoolClient } from 'pg'
 import type { AuthService } from './auth.js'
 import { createRequireAuth } from './auth-routes.js'
-import { isValidTimestamp, taskTimeValidationError } from './task-time.js'
+import {
+  isValidTimestamp,
+  projectScheduleValidationError,
+  taskTimeValidationError,
+} from './task-time.js'
 import { getNotificationHub, type NotificationEvent } from './notification-hub.js'
 import {
   resolveProjectAccess,
@@ -1964,6 +1968,11 @@ export function createGroupRouter(
     }
 
     const { name, description, startDate, dueAt } = request.body
+    const scheduleError = projectScheduleValidationError(startDate, dueAt)
+    if (scheduleError) {
+      response.status(400).json({ error: 'invalid_project', message: scheduleError })
+      return
+    }
     const client = await pool.connect()
     try {
       await client.query('BEGIN')

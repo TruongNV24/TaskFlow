@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { localDateTimeToTimestamp } from './task-time.js'
 
 type TaskStatus = 'todo' | 'in_progress' | 'done' | 'cancelled'
 type TaskPriority = 'low' | 'medium' | 'high' | 'urgent'
@@ -89,6 +90,8 @@ export default function PersonalProjects({
   const [tasks, setTasks] = useState<ProjectTask[]>([])
   const [projectName, setProjectName] = useState('')
   const [projectDescription, setProjectDescription] = useState('')
+  const [projectStartDate, setProjectStartDate] = useState('')
+  const [projectDueAt, setProjectDueAt] = useState('')
   const [taskTitle, setTaskTitle] = useState('')
   const [taskDescription, setTaskDescription] = useState('')
   const [taskParentId, setTaskParentId] = useState<string | null>(null)
@@ -177,6 +180,14 @@ export default function PersonalProjects({
   async function createProject(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!projectName.trim() || saving) return
+    if (projectStartDate && projectStartDate < new Date().toISOString().slice(0, 10)) {
+      setError('Ngày bắt đầu dự án không được nằm trong quá khứ.')
+      return
+    }
+    if (projectStartDate && projectDueAt && projectDueAt.slice(0, 10) < projectStartDate) {
+      setError('Ngày kết thúc dự án không được trước ngày bắt đầu.')
+      return
+    }
     setSaving(true)
     setError('')
     try {
@@ -187,12 +198,16 @@ export default function PersonalProjects({
         body: JSON.stringify({
           name: projectName.trim(),
           description: projectDescription.trim() || null,
+          startDate: projectStartDate || null,
+          dueAt: projectDueAt ? localDateTimeToTimestamp(projectDueAt) : null,
         }),
       })
       if (!response.ok) throw new Error(await getApiError(response, 'Không thể tạo dự án.'))
       const result: { project: PersonalProject } = await response.json()
       setProjectName('')
       setProjectDescription('')
+      setProjectStartDate('')
+      setProjectDueAt('')
       setShowArchivedProjects(false)
       setTasks([])
       setLoading(true)
@@ -672,6 +687,26 @@ export default function PersonalProjects({
                 onChange={(event) => setProjectDescription(event.target.value)}
                 placeholder="Mô tả (không bắt buộc)"
               />
+              <label>
+                Ngày bắt đầu
+                <input
+                  type="date"
+                  aria-label="Ngày bắt đầu dự án"
+                  min={new Date().toISOString().slice(0, 10)}
+                  value={projectStartDate}
+                  onChange={(event) => setProjectStartDate(event.target.value)}
+                />
+              </label>
+              <label>
+                Ngày hoàn thành
+                <input
+                  type="datetime-local"
+                  aria-label="Ngày kết thúc dự án"
+                  min={projectStartDate ? `${projectStartDate}T00:00` : undefined}
+                  value={projectDueAt}
+                  onChange={(event) => setProjectDueAt(event.target.value)}
+                />
+              </label>
               <button className="button button--primary" type="submit" disabled={saving}>
                 {saving ? 'Đang tạo…' : 'Tạo dự án'}
               </button>
