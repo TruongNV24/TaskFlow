@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { applyAppTheme, type AppTheme } from './settings-theme.js'
+import WorkspaceTopbar from './WorkspaceTopbar.js'
 
 interface User {
   id: string
@@ -63,12 +64,22 @@ export default function SettingsPage({
   theme,
   onThemeChange,
   onUserUpdate,
+  searchText,
+  onSearchTextChange,
+  unreadNotificationCount,
+  onOpenNotifications,
+  onSearchTasks,
   onOpenNavigation,
 }: {
   user: User
   theme: AppTheme
   onThemeChange: (theme: AppTheme) => void
   onUserUpdate: (user: User) => void
+  searchText: string
+  onSearchTextChange: (value: string) => void
+  unreadNotificationCount: number
+  onOpenNotifications: () => void
+  onSearchTasks: (query: string) => void
   onOpenNavigation: () => void
 }) {
   const [section, setSection] = useState<SettingsSection>('account')
@@ -256,22 +267,25 @@ export default function SettingsPage({
 
   return (
     <main className="tasks-main settings-main">
-      <header className="tasks-topbar">
-        <button className="icon-button mobile-menu-button" type="button" aria-label="Mở menu điều hướng" onClick={onOpenNavigation}>
-          <span aria-hidden="true">☰</span>
-        </button>
-        <div className="breadcrumbs">
-          <span>Không gian cá nhân</span><span>/</span><strong>Cài đặt</strong>
-        </div>
-        <div className="topbar-actions"><span className="topbar-greeting">Xin chào, {user.displayName}</span></div>
-      </header>
+      <WorkspaceTopbar
+        user={user}
+        searchText={searchText}
+        onSearchTextChange={onSearchTextChange}
+        unreadNotificationCount={unreadNotificationCount}
+        onOpenNavigation={onOpenNavigation}
+        onOpenNotifications={onOpenNotifications}
+        onSearchTasks={onSearchTasks}
+      />
 
       <div className="tasks-content settings-content">
-        <div className="page-heading">
-          <div>
+        <div className="page-heading workspace-hero-heading workspace-hero-heading--settings">
+          <div className="workspace-hero-copy">
+            <span className="workspace-hero-icon" aria-hidden="true">⚙️</span>
+            <div>
             <p className="section-eyebrow">TÙY CHỈNH KHÔNG GIAN</p>
             <h1>Cài đặt</h1>
             <p className="page-description">Quản lý hồ sơ, bảo mật và cách TaskFlow hoạt động với bạn.</p>
+            </div>
           </div>
         </div>
 

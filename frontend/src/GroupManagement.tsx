@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import ProjectTeams from './ProjectTeams.js'
 import TaskTeamAssignments, { type ProjectTeamSummary } from './TaskTeamAssignments.js'
 import { localDateTimeToTimestamp, taskScheduleValidationError } from './task-time.js'
+import WorkspaceTopbar from './WorkspaceTopbar.js'
 
 interface User {
   id: string
@@ -452,11 +453,23 @@ function TaskActionMenu({ label, children }: { label: string; children: React.Re
 
 export default function GroupManagement({
   user,
+  searchText,
+  onSearchTextChange,
+  unreadNotificationCount,
+  onOpenNavigation,
+  onOpenNotifications,
+  onSearchTasks,
   initialGroupId,
   initialProjectId,
   onBackToProjects,
 }: {
   user: User
+  searchText: string
+  onSearchTextChange: (value: string) => void
+  unreadNotificationCount: number
+  onOpenNavigation: () => void
+  onOpenNotifications: () => void
+  onSearchTasks: (query: string) => void
   initialGroupId?: string | null
   initialProjectId?: string | null
   onBackToProjects: () => void
@@ -2489,31 +2502,32 @@ export default function GroupManagement({
 
     return (
       <main className="tasks-main">
-        <header className="tasks-topbar">
-          <div className="breadcrumbs">
-            {groupDetail && (
-              <>
-                <button type="button" className="breadcrumb-button" onClick={returnToGroupList}>Dự án</button>
-                <span>›</span><strong>{groupDetail.name}</strong>
-              </>
-            )}
-            <span>›</span>
-            <button type="button" className="breadcrumb-button" onClick={returnToProjects}>Dự án</button>
-            <span>›</span><strong>{selectedProject.name}</strong>
-          </div>
-          <div className="topbar-actions">
-            <button type="button" className="button button--secondary" onClick={returnToProjects}>Quay lại dự án</button>
-          </div>
-        </header>
+        <WorkspaceTopbar
+          user={user}
+          searchText={searchText}
+          onSearchTextChange={onSearchTextChange}
+          unreadNotificationCount={unreadNotificationCount}
+          onOpenNavigation={onOpenNavigation}
+          onOpenNotifications={onOpenNotifications}
+          onSearchTasks={onSearchTasks}
+          trailingAction={
+            <button type="button" className="button button--secondary" onClick={returnToProjects}>
+              Quay lại dự án
+            </button>
+          }
+        />
         <div className="tasks-content">
-          <div className="page-heading project-workspace-header">
-            <div>
+          <div className="page-heading project-workspace-header workspace-hero-heading workspace-hero-heading--projects">
+            <div className="workspace-hero-copy">
+              <span className="workspace-hero-icon" aria-hidden="true">🚀</span>
+              <div>
               <p className="section-eyebrow">PROJECT · {selectedProject.status === 'completed' ? 'HOÀN THÀNH' : 'ĐANG THỰC HIỆN'}</p>
               <h1>{selectedProject.name}</h1>
               <p className="page-description">{selectedProject.description || 'Chưa có mô tả project.'}</p>
               <div className="group-card-meta">
                 <span>Bắt đầu {formatDate(selectedProject.start_date)}</span>
                 <span>Hạn {formatDateTime(selectedProject.due_at)}</span>
+              </div>
               </div>
             </div>
             <div className="group-action-list">
@@ -2742,23 +2756,30 @@ export default function GroupManagement({
   if (!selectedGroupId || !groupDetail) {
     return (
       <main className="tasks-main">
-        <header className="tasks-topbar">
-          <div className="breadcrumbs">
-            <span>TaskFlow</span>
-            <span>›</span>
-            <strong>Nhóm</strong>
-          </div>
-          <div className="topbar-actions">
-            <button className="button button--secondary" type="button" onClick={onBackToProjects}>Quay lại Dự án</button>
-          </div>
-        </header>
+        <WorkspaceTopbar
+          user={user}
+          searchText={searchText}
+          onSearchTextChange={onSearchTextChange}
+          unreadNotificationCount={unreadNotificationCount}
+          onOpenNavigation={onOpenNavigation}
+          onOpenNotifications={onOpenNotifications}
+          onSearchTasks={onSearchTasks}
+          trailingAction={
+            <button className="button button--secondary" type="button" onClick={onBackToProjects}>
+              Quay lại Dự án
+            </button>
+          }
+        />
 
         <div className="tasks-content">
-          <div className="page-heading group-workspace-heading">
-            <div>
+          <div className="page-heading group-workspace-heading workspace-hero-heading workspace-hero-heading--groups">
+            <div className="workspace-hero-copy">
+              <span className="workspace-hero-icon" aria-hidden="true">👥</span>
+              <div>
               <p className="section-eyebrow">QUẢN LÝ NHÓM</p>
               <h1>Nhóm của bạn</h1>
               <p className="page-description">Theo dõi nhóm, quyền truy cập và lời mời từ một nơi.</p>
+              </div>
             </div>
             <button className="button button--primary" type="button" onClick={() => setSelectedGroupId('create')}>
               + Tạo nhóm
@@ -2809,7 +2830,7 @@ export default function GroupManagement({
               {groups.map((group) => (
                 <button type="button" key={group.id} className="group-card" onClick={() => openGroup(group.id)}>
                   <div className="group-card-header">
-                    <span className="group-badge">{group.name.slice(0, 1).toUpperCase()}</span>
+                    <span className="group-badge" aria-hidden="true">👥</span>
                     <span className="pill pill--role">{roleLabel(group.role)}</span>
                   </div>
                   <h2>{group.name}</h2>
@@ -2828,27 +2849,30 @@ export default function GroupManagement({
 
   return (
     <main className="tasks-main">
-      <header className="tasks-topbar">
-        <div className="breadcrumbs">
-          <span>TaskFlow</span>
-          <span>›</span>
-          <button type="button" className="breadcrumb-button" onClick={onBackToProjects}>Dự án</button>
-          <span>›</span>
-          <strong>{groupDetail.name}</strong>
-        </div>
-        <div className="topbar-actions">
+      <WorkspaceTopbar
+        user={user}
+        searchText={searchText}
+        onSearchTextChange={onSearchTextChange}
+        unreadNotificationCount={unreadNotificationCount}
+        onOpenNavigation={onOpenNavigation}
+        onOpenNotifications={onOpenNotifications}
+        onSearchTasks={onSearchTasks}
+        trailingAction={
           <button className="button button--secondary" type="button" onClick={returnToGroupList}>
             Quay lại danh sách
           </button>
-        </div>
-      </header>
+        }
+      />
 
       <div className="tasks-content">
-        <div className="page-heading group-workspace-heading">
-          <div>
+        <div className="page-heading group-workspace-heading workspace-hero-heading workspace-hero-heading--groups">
+          <div className="workspace-hero-copy">
+            <span className="workspace-hero-icon" aria-hidden="true">🤝</span>
+            <div>
             <p className="section-eyebrow">NHÓM</p>
             <h1>{groupDetail.name}</h1>
             <p className="page-description">{groupDetail.description || 'Chưa có mô tả cho nhóm.'}</p>
+            </div>
           </div>
           {canManageGroup && (
             <button className="button button--primary" type="button" onClick={handleSaveGroup} disabled={savingGroup}>

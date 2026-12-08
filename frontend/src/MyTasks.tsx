@@ -5,6 +5,7 @@ import GroupManagement from './GroupManagement.js'
 import NotificationCenter from './NotificationCenter.js'
 import PersonalProjects from './PersonalProjects.js'
 import SettingsPage from './SettingsPage.js'
+import WorkspaceTopbar from './WorkspaceTopbar.js'
 import { applyAppTheme, type AppTheme } from './settings-theme.js'
 import { localDateTimeToTimestamp, taskScheduleValidationError } from './task-time.js'
 import './Tasks.css'
@@ -640,6 +641,17 @@ export default function MyTasks({
     setUnreadNotificationCount(count)
   }, [])
 
+  const handleTaskSearch = (query: string) => {
+    setSearch(query)
+    setDebouncedSearch(query)
+    setPage(1)
+    setView('all')
+    setStatus('')
+    setPriority('')
+    setShowArchived(false)
+    setSelectedNav('tasks')
+  }
+
   const openInvitedGroup = useCallback((groupId: string) => {
     setGroupToOpen(groupId)
     setProjectToOpen(null)
@@ -1049,34 +1061,25 @@ export default function MyTasks({
 
   const renderTasksPage = () => (
     <main className="tasks-main">
-      <header className="tasks-topbar">
-        <button
-          className="icon-button mobile-menu-button"
-          type="button"
-          aria-label="Mở menu điều hướng"
-          onClick={() => setMobileNavOpen(true)}
-        >
-          <Icon name="menu" />
-        </button>
-        <div className="breadcrumbs">
-          <span>Không gian cá nhân</span>
-          <span>/</span>
-          <strong>Công việc của tôi</strong>
-        </div>
-        <div className="topbar-actions">
-          <span className="topbar-greeting">Xin chào, {user.displayName}</span>
-          <div className="topbar-avatar" aria-hidden="true">
-            {user.displayName.trim().slice(0, 1).toLocaleUpperCase('vi-VN')}
-          </div>
-        </div>
-      </header>
+      <WorkspaceTopbar
+        user={user}
+        searchText={search}
+        onSearchTextChange={setSearch}
+        unreadNotificationCount={unreadNotificationCount}
+        onOpenNavigation={() => setMobileNavOpen(true)}
+        onOpenNotifications={() => setSelectedNav('notifications')}
+        onSearchTasks={handleTaskSearch}
+      />
 
       <div className="tasks-content">
-        <div className="page-heading task-workspace-heading">
-          <div>
+        <div className="page-heading task-workspace-heading workspace-hero-heading workspace-hero-heading--tasks">
+          <div className="workspace-hero-copy">
+            <span className="workspace-hero-icon" aria-hidden="true">🎯</span>
+            <div>
             <p className="section-eyebrow">CÁ NHÂN</p>
             <h1>Công việc của tôi</h1>
             <p className="page-description">Theo dõi và quản lý những việc bạn cần hoàn thành.</p>
+            </div>
           </div>
           <button className="button button--primary" type="button" onClick={openCreateDialog}>
             <Icon name="plus" size={17} /> Tạo công việc
@@ -1085,19 +1088,19 @@ export default function MyTasks({
 
         <section className="task-stats" aria-label="Thống kê công việc">
           <div className="stat-item stat-item--total">
-            <span className="stat-marker stat-marker--total" />
+            <span className="stat-marker stat-marker--total" aria-hidden="true">📋</span>
             <div><span>Tổng công việc</span><strong>{stats.total}</strong></div>
           </div>
           <div className="stat-item stat-item--todo">
-            <span className="stat-marker stat-marker--todo" />
+            <span className="stat-marker stat-marker--todo" aria-hidden="true">💡</span>
             <div><span>Chưa bắt đầu</span><strong>{stats.todo}</strong></div>
           </div>
           <div className="stat-item stat-item--progress">
-            <span className="stat-marker stat-marker--progress" />
+            <span className="stat-marker stat-marker--progress" aria-hidden="true">🚀</span>
             <div><span>Đang thực hiện</span><strong>{stats.in_progress}</strong></div>
           </div>
           <div className="stat-item stat-item--done">
-            <span className="stat-marker stat-marker--done" />
+            <span className="stat-marker stat-marker--done" aria-hidden="true">✅</span>
             <div><span>Đã hoàn thành</span><strong>{stats.done}</strong></div>
           </div>
         </section>
@@ -1131,26 +1134,6 @@ export default function MyTasks({
                 {showArchived ? 'Đang xem lưu trữ' : 'Đã lưu trữ'}
               </button>
             </div>
-            <label className="search-field">
-              <Icon name="search" size={17} />
-              <span className="visually-hidden">Tìm công việc</span>
-              <input
-                type="search"
-                placeholder="Tìm công việc..."
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-              {search && (
-                <button
-                  type="button"
-                  className="search-clear"
-                  aria-label="Xóa nội dung tìm kiếm"
-                  onClick={() => setSearch('')}
-                >
-                  <Icon name="close" size={15} />
-                </button>
-              )}
-            </label>
           </div>
           <div className="filter-toolbar">
             <div className="filter-controls">
@@ -1407,7 +1390,7 @@ export default function MyTasks({
   )
 
   return (
-    <div className={`tasks-app${sidebarCollapsed ? ' tasks-app--sidebar-collapsed' : ''}${selectedNav === 'dashboard' ? ' tasks-app--dashboard' : ''}`}>
+    <div className={`tasks-app${sidebarCollapsed ? ' tasks-app--sidebar-collapsed' : ''}${selectedNav === 'dashboard' ? ' tasks-app--dashboard' : ['tasks', 'projects', 'groups', 'notifications', 'settings'].includes(selectedNav) ? ' tasks-app--workspace' : ''}`}>
       {mobileNavOpen && (
         <button
           className="mobile-nav-backdrop"
@@ -1509,6 +1492,11 @@ export default function MyTasks({
           theme={theme}
           onThemeChange={setTheme}
           onUserUpdate={onUserUpdate}
+          searchText={search}
+          onSearchTextChange={setSearch}
+          unreadNotificationCount={unreadNotificationCount}
+          onOpenNotifications={() => setSelectedNav('notifications')}
+          onSearchTasks={handleTaskSearch}
           onOpenNavigation={() => setMobileNavOpen(true)}
         />
       ) : selectedNav === 'dashboard' ? (
@@ -1516,16 +1504,7 @@ export default function MyTasks({
           user={user}
           unreadNotificationCount={unreadNotificationCount}
           onOpenTasks={() => setSelectedNav('tasks')}
-          onSearchTasks={(query) => {
-            setSearch(query)
-            setDebouncedSearch(query)
-            setPage(1)
-            setView('all')
-            setStatus('')
-            setPriority('')
-            setShowArchived(false)
-            setSelectedNav('tasks')
-          }}
+          onSearchTasks={handleTaskSearch}
           onOpenProjects={() => {
             setGroupToOpen(null)
             setProjectToOpen(null)
@@ -1553,6 +1532,12 @@ export default function MyTasks({
         <GroupManagement
           key={groupNavigationKey}
           user={user}
+          searchText={search}
+          onSearchTextChange={setSearch}
+          unreadNotificationCount={unreadNotificationCount}
+          onOpenNavigation={() => setMobileNavOpen(true)}
+          onOpenNotifications={() => setSelectedNav('notifications')}
+          onSearchTasks={handleTaskSearch}
           initialGroupId={groupToOpen}
           initialProjectId={projectToOpen}
           onBackToProjects={() => {
@@ -1562,9 +1547,15 @@ export default function MyTasks({
         />
       ) : selectedNav === 'notifications' ? (
         <NotificationCenter
+          user={user}
+          searchText={search}
+          onSearchTextChange={setSearch}
+          unreadNotificationCount={unreadNotificationCount}
           onUnreadCountChange={updateUnreadNotificationCount}
           onOpenGroup={openInvitedGroup}
           onOpenNavigation={() => setMobileNavOpen(true)}
+          onOpenNotifications={() => setSelectedNav('notifications')}
+          onSearchTasks={handleTaskSearch}
           onOpenProjects={() => {
             setSelectedNav('projects')
             window.history.pushState({}, '', '/projects')
@@ -1572,6 +1563,12 @@ export default function MyTasks({
         />
       ) : selectedNav === 'projects' ? (
         <PersonalProjects
+          user={user}
+          searchText={search}
+          onSearchTextChange={setSearch}
+          unreadNotificationCount={unreadNotificationCount}
+          onOpenNotifications={() => setSelectedNav('notifications')}
+          onSearchTasks={handleTaskSearch}
           onOpenNavigation={() => setMobileNavOpen(true)}
           onOpenCollaborativeProject={(project) => {
             if (!project.group_id) return

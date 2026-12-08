@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { localDateTimeToTimestamp } from './task-time.js'
+import WorkspaceTopbar from './WorkspaceTopbar.js'
 
 type TaskStatus = 'todo' | 'in_progress' | 'done' | 'cancelled'
 type TaskPriority = 'low' | 'medium' | 'high' | 'urgent'
@@ -79,9 +80,21 @@ function formatDueDate(value: string | null) {
 }
 
 export default function PersonalProjects({
+  user,
+  searchText,
+  onSearchTextChange,
+  unreadNotificationCount,
+  onOpenNotifications,
+  onSearchTasks,
   onOpenNavigation,
   onOpenCollaborativeProject,
 }: {
+  user: { displayName: string }
+  searchText: string
+  onSearchTextChange: (value: string) => void
+  unreadNotificationCount: number
+  onOpenNotifications: () => void
+  onSearchTasks: (query: string) => void
   onOpenNavigation: () => void
   onOpenCollaborativeProject: (project: PersonalProject) => void
 }) {
@@ -504,28 +517,28 @@ export default function PersonalProjects({
 
   return (
     <main className="tasks-main">
-      <header className="tasks-topbar">
-        <button
-          className="icon-button mobile-menu-button"
-          type="button"
-          aria-label="Mở menu điều hướng"
-          onClick={onOpenNavigation}
-        >
-          ☰
-        </button>
-        <div className="breadcrumbs">
-          <span>Không gian cá nhân</span><span>/</span><strong>Dự án</strong>
-          {selectedProject && <><span>/</span><strong>{selectedProject.name}</strong></>}
-        </div>
-      </header>
+      <WorkspaceTopbar
+        user={user}
+        searchText={searchText}
+        onSearchTextChange={onSearchTextChange}
+        unreadNotificationCount={unreadNotificationCount}
+        onOpenNavigation={onOpenNavigation}
+        onOpenNotifications={onOpenNotifications}
+        onSearchTasks={onSearchTasks}
+      />
       <div className="tasks-content">
         {selectedProject ? (
           <>
-            <div className="page-heading">
-              <div>
+            <div className="page-heading workspace-hero-heading workspace-hero-heading--projects">
+              <div className="workspace-hero-copy">
+                <span className="workspace-hero-icon" aria-hidden="true">
+                  {selectedProject.project_type === 'personal' ? '📁' : '🚀'}
+                </span>
+                <div>
                 <p className="section-eyebrow">DỰ ÁN CÁ NHÂN</p>
                 <h1>{selectedProject.name}</h1>
                 <p className="page-description">{selectedProject.description || 'Quản lý công việc theo cấu trúc cha-con.'}</p>
+                </div>
               </div>
               <div className="group-action-list">
                 <button className="button button--secondary" type="button" onClick={() => {
@@ -648,11 +661,14 @@ export default function PersonalProjects({
           </>
         ) : (
           <>
-            <div className="page-heading">
-              <div>
+            <div className="page-heading workspace-hero-heading workspace-hero-heading--projects">
+              <div className="workspace-hero-copy">
+                <span className="workspace-hero-icon" aria-hidden="true">🚀</span>
+                <div>
                 <p className="section-eyebrow">KHÔNG GIAN CÔNG VIỆC</p>
                 <h1>Dự án</h1>
                 <p className="page-description">Quản lý dự án cá nhân và các dự án cộng tác tại cùng một nơi.</p>
+                </div>
               </div>
             </div>
             {invitations.length > 0 && (
@@ -759,6 +775,9 @@ export default function PersonalProjects({
                         setSelectedProjectId(project.id)
                       }}
                     >
+                      <span className="project-card-icon" aria-hidden="true">
+                        {project.project_type === 'personal' ? '📁' : '🚀'}
+                      </span>
                       <span className="section-eyebrow">{project.project_type === 'personal' ? 'DỰ ÁN CÁ NHÂN' : 'DỰ ÁN CỘNG TÁC'}</span>
                       <strong>{project.name}</strong>
                       <span>{project.description || 'Chưa có mô tả'}</span>

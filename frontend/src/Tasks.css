@@ -4247,3 +4247,291 @@
   background: #f2f4ff;
   color: #526ce0;
 }
+
+.workspace-hero-heading {
+  isolation: isolate;
+}
+
+.workspace-hero-heading > * {
+  position: relative;
+  z-index: 1;
+}
+
+.workspace-hero-copy {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 18px;
+}
+
+.workspace-hero-copy > div {
+  min-width: 0;
+}
+
+.workspace-hero-icon {
+  display: grid;
+  width: 68px;
+  height: 68px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / 84%);
+  border-radius: 21px;
+  background: linear-gradient(145deg, #fff 5%, #e0f2fe 52%, #ede9fe);
+  box-shadow: 0 12px 24px rgb(89 108 190 / 16%), inset 0 1px 3px #fff;
+  font-size: 37px;
+  transform: rotate(-4deg);
+}
+
+.workspace-hero-heading--tasks {
+  background:
+    radial-gradient(circle at 88% 18%, rgb(56 189 248 / 22%), transparent 9rem),
+    linear-gradient(120deg, #effcf5 0%, #eff6ff 56%, #f5f3ff 100%);
+}
+
+.workspace-hero-heading--projects {
+  background:
+    radial-gradient(circle at 88% 18%, rgb(251 191 36 / 16%), transparent 9rem),
+    linear-gradient(120deg, #effcf5 0%, #eff6ff 56%, #f5f3ff 100%);
+}
+
+.workspace-hero-heading--groups {
+  background:
+    radial-gradient(circle at 88% 18%, rgb(244 114 182 / 18%), transparent 9rem),
+    linear-gradient(120deg, #fff7ed 0%, #fdf2f8 46%, #eff6ff 100%);
+}
+
+.stat-marker {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / 90%);
+  border-radius: 14px;
+  background: linear-gradient(145deg, #fff, #eaf3ff);
+  box-shadow: 0 7px 15px rgb(39 62 110 / 10%);
+  font-size: 23px;
+}
+
+.stat-marker--todo {
+  background: linear-gradient(145deg, #fff, #fff4d9);
+}
+
+.stat-marker--progress {
+  background: linear-gradient(145deg, #fff, #e4f2ff);
+}
+
+.stat-marker--done {
+  background: linear-gradient(145deg, #fff, #e6f8ed);
+}
+
+.project-card-icon {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 4px;
+  place-items: center;
+  border: 1px solid #fff;
+  border-radius: 15px;
+  background: linear-gradient(145deg, #fff6d8, #e4efff 60%, #efe8ff);
+  box-shadow: 0 7px 16px rgb(66 91 151 / 11%);
+  font-size: 26px;
+}
+
+.personal-project-card:nth-child(3n + 2) .project-card-icon {
+  background: linear-gradient(145deg, #ffe8f0, #f1e8ff 60%, #e2f2ff);
+}
+
+.personal-project-card:nth-child(3n) .project-card-icon {
+  background: linear-gradient(145deg, #e3f8ed, #e3f0ff 60%, #f2e9ff);
+}
+
+.group-badge {
+  box-shadow: 0 8px 16px rgb(66 91 151 / 12%), inset 0 1px 2px #fff;
+  font-size: 24px;
+}
+
+@media (max-width: 680px) {
+  .workspace-hero-copy {
+    align-items: flex-start;
+    gap: 13px;
+  }
+
+  .workspace-hero-icon {
+    width: 54px;
+    height: 54px;
+    border-radius: 17px;
+    font-size: 30px;
+  }
+
+  .stat-marker {
+    width: 36px;
+    height: 36px;
+    border-radius: 12px;
+    font-size: 20px;
+  }
+}
+
+.tasks-app--workspace {
+  --tf-brand: #647bfa;
+  --tf-brand-dark: #526ce0;
+  background:
+    radial-gradient(circle at 84% 7%, rgb(167 139 250 / 8%), transparent 21rem),
+    #f5f7ff;
+  color: #263354;
+}
+
+.tasks-app--workspace .tasks-sidebar {
+  border-right-color: #e8ebf8;
+  background:
+    radial-gradient(circle at 0 0, rgb(111 133 255 / 8%), transparent 14rem),
+    linear-gradient(180deg, #fff 0%, #fbfcff 100%);
+}
+
+.tasks-app--workspace .tasks-brand {
+  color: #233455;
+}
+
+.tasks-app--workspace .sidebar-caption {
+  color: #9ba5bd;
+}
+
+.tasks-app--workspace .sidebar-link--active {
+  border-color: #e1e7ff;
+  background: linear-gradient(100deg, #edf1ff, #f3f5ff);
+  color: #506ce8;
+  box-shadow: inset 3px 0 #647bfa;
+}
+
+.tasks-app--workspace .sidebar-link--active svg {
+  color: #5b74ed;
+}
+
+.tasks-app--workspace .sidebar-collapse-toggle:hover,
+.tasks-app--workspace .sidebar-link:not(.sidebar-link--active):hover {
+  background: #f2f4ff;
+  color: #526ce0;
+}
+
+.tasks-app--workspace .workspace-topbar {
+  position: sticky;
+  z-index: 12;
+  top: 0;
+  display: flex;
+  height: 64px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 0 30px;
+  border-bottom: 1px solid #e8ebf8;
+  background: rgb(250 251 255 / 90%);
+  box-shadow: 0 4px 18px rgb(34 54 100 / 3%);
+  backdrop-filter: blur(16px);
+}
+
+.tasks-app--workspace .tasks-content {
+  padding-top: 24px;
+}
+
+.tasks-app--workspace .button--primary {
+  background: linear-gradient(105deg, #7065f5, #426dff);
+  box-shadow: 0 8px 18px rgb(86 101 238 / 22%);
+}
+
+.tasks-app--workspace .button--primary:hover:not(:disabled) {
+  background: linear-gradient(105deg, #5f55e7, #335ce9);
+}
+
+.tasks-app--workspace .task-stats {
+  background: linear-gradient(125deg, #eef2ff, #fff 55%, #f1edff);
+  border-color: #e4e9fb;
+}
+
+.tasks-app--workspace .stat-item {
+  border-color: #e9ecf8;
+}
+
+.tasks-app--workspace .stat-item--total,
+.tasks-app--workspace .stat-item--todo,
+.tasks-app--workspace .stat-item--progress,
+.tasks-app--workspace .stat-item--done {
+  background: linear-gradient(145deg, #fff, #f2f4ff);
+}
+
+.tasks-app--workspace .task-panel,
+.tasks-app--workspace .content-card,
+.tasks-app--workspace .personal-project-card,
+.tasks-app--workspace .group-card,
+.tasks-app--workspace .project-card {
+  border-color: #e5e9f5;
+  box-shadow: 0 10px 28px rgb(48 67 125 / 5%);
+}
+
+.tasks-app--workspace .group-card:nth-child(3n + 2),
+.tasks-app--workspace .group-card:nth-child(3n) {
+  background:
+    radial-gradient(circle at 100% 0, rgb(117 134 255 / 10%), transparent 8rem),
+    #fff;
+}
+
+.tasks-app--workspace .group-badge {
+  background: linear-gradient(135deg, #e5e9ff, #dff3ff);
+}
+
+.workspace-hero-heading--tasks,
+.workspace-hero-heading--projects,
+.workspace-hero-heading--groups,
+.workspace-hero-heading--notifications,
+.workspace-hero-heading--settings {
+  border-color: #dfe8ff;
+  background:
+    radial-gradient(circle at 88% 18%, rgb(129 140 248 / 18%), transparent 9rem),
+    linear-gradient(115deg, #eef5ff 0%, #dceaff 54%, #e8e4ff 100%);
+  box-shadow: 0 12px 30px rgb(83 113 211 / 9%);
+}
+
+.tasks-app--workspace .settings-nav-item:hover {
+  background: #f2f4ff;
+}
+
+.tasks-app--workspace .settings-nav-item--active {
+  background: linear-gradient(100deg, #edf1ff, #f3f5ff);
+  color: #506ce8;
+}
+
+.tasks-app--workspace .notification-filters .view-tab--active {
+  background: #edf1ff;
+  color: #526ce0;
+}
+
+.tasks-app--workspace .notification-unread-dot {
+  background: #647bfa;
+  box-shadow: 0 0 0 4px rgb(100 123 250 / 12%);
+}
+
+.tasks-app--workspace .notification-card--unread {
+  border-color: #cbd4ff;
+  background: #f8f9ff;
+}
+
+.workspace-topbar-action .button {
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .tasks-app--workspace .workspace-topbar {
+    padding-right: 20px;
+    padding-left: 20px;
+  }
+}
+
+@media (max-width: 680px) {
+  .tasks-app--workspace .workspace-topbar {
+    gap: 10px;
+    padding: 0 14px;
+  }
+}

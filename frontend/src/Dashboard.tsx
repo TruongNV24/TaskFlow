@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   Activity,
   ArrowRight,
-  Bell,
   CalendarDays,
   ChartNoAxesCombined,
   CircleAlert,
@@ -12,7 +11,6 @@ import {
   FolderKanban,
   ListChecks,
   Plus,
-  Search,
   Sparkles,
   TrendingUp,
   Zap,
@@ -20,6 +18,7 @@ import {
 import dashboardBanner from '../../banner.png'
 import cityBanner from '../../citybanner.png'
 import aiMascot from '../../IconAI.png'
+import WorkspaceTopbar from './WorkspaceTopbar.js'
 import './Dashboard.css'
 
 type TaskStatus = 'todo' | 'in_progress' | 'done'
@@ -303,64 +302,15 @@ export default function Dashboard({
 
   return (
     <main className="tasks-main dashboard-main">
-      <header className="tasks-topbar">
-        <button
-          className="icon-button mobile-menu-button"
-          type="button"
-          aria-label="Mở menu điều hướng"
-          onClick={onOpenNavigation}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 6h16M4 12h16M4 18h16" />
-          </svg>
-        </button>
-        <form
-          className="dashboard-search"
-          role="search"
-          onSubmit={(event) => {
-            event.preventDefault()
-            onSearchTasks(searchText.trim())
-          }}
-        >
-          <Search size={18} aria-hidden="true" />
-          <input
-            type="search"
-            aria-label="Tìm công việc"
-            placeholder="Tìm công việc của bạn..."
-            value={searchText}
-            onChange={(event) => setSearchText(event.target.value)}
-          />
-          <button type="submit" aria-label="Tìm công việc">
-            <ArrowRight size={17} />
-          </button>
-        </form>
-        <div className="dashboard-header-actions">
-          <button
-            className="dashboard-header-icon"
-            type="button"
-            aria-label={
-              unreadNotificationCount
-                ? `Mở thông báo, ${unreadNotificationCount} thông báo chưa đọc`
-                : 'Mở thông báo'
-            }
-            onClick={onOpenNotifications}
-          >
-            <Bell size={19} />
-            {unreadNotificationCount > 0 && (
-              <span className="dashboard-notification-count">{unreadNotificationCount}</span>
-            )}
-          </button>
-          <div className="dashboard-profile">
-            <div className="dashboard-profile-avatar" aria-hidden="true">
-              {user.displayName.trim().slice(0, 1).toLocaleUpperCase('vi-VN')}
-            </div>
-            <div>
-              <strong>{user.displayName}</strong>
-              <span>Không gian cá nhân</span>
-            </div>
-          </div>
-        </div>
-      </header>
+      <WorkspaceTopbar
+        user={user}
+        searchText={searchText}
+        onSearchTextChange={setSearchText}
+        unreadNotificationCount={unreadNotificationCount}
+        onOpenNavigation={onOpenNavigation}
+        onOpenNotifications={onOpenNotifications}
+        onSearchTasks={onSearchTasks}
+      />
 
       <div className="tasks-content dashboard-content">
         <section className="dashboard-welcome">

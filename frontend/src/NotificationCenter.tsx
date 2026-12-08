@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNotificationReadObserver } from './useNotificationReadObserver.js'
+import WorkspaceTopbar from './WorkspaceTopbar.js'
 
 type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'REVOKED' | 'EXPIRED'
 type NotificationFilter = 'all' | 'unread' | 'invitations' | 'tasks'
@@ -37,10 +38,16 @@ interface LinkInvitation {
 }
 
 interface NotificationCenterProps {
+  user: { displayName: string }
+  searchText: string
+  onSearchTextChange: (value: string) => void
+  unreadNotificationCount: number
   onUnreadCountChange: (count: number) => void
   onOpenGroup: (groupId: string) => void
   onOpenNavigation: () => void
+  onOpenNotifications: () => void
   onOpenProjects: () => void
+  onSearchTasks: (query: string) => void
 }
 
 const filters: Array<{ value: NotificationFilter; label: string }> = [
@@ -75,10 +82,16 @@ async function readApiError(response: Response, fallback: string) {
 }
 
 export default function NotificationCenter({
+  user,
+  searchText,
+  onSearchTextChange,
+  unreadNotificationCount,
   onUnreadCountChange,
   onOpenGroup,
   onOpenNavigation,
+  onOpenNotifications,
   onOpenProjects,
+  onSearchTasks,
 }: NotificationCenterProps) {
   const [notifications, setNotifications] = useState<NotificationItem[]>([])
   const [linkInvitation, setLinkInvitation] = useState<LinkInvitation | null>(null)
@@ -472,27 +485,26 @@ export default function NotificationCenter({
 
   return (
     <main className="tasks-main">
-      <header className="tasks-topbar">
-        <button
-          className="icon-button mobile-menu-button"
-          type="button"
-          aria-label="Mở menu điều hướng"
-          onClick={onOpenNavigation}
-        >
-          <span aria-hidden="true">☰</span>
-        </button>
-        <div className="breadcrumbs">
-          <span>TaskFlow</span><span>›</span><strong>Thông báo</strong>
-        </div>
-      </header>
+      <WorkspaceTopbar
+        user={user}
+        searchText={searchText}
+        onSearchTextChange={onSearchTextChange}
+        unreadNotificationCount={unreadNotificationCount}
+        onOpenNavigation={onOpenNavigation}
+        onOpenNotifications={onOpenNotifications}
+        onSearchTasks={onSearchTasks}
+      />
       <div className="tasks-content">
-        <div className="page-heading notification-heading">
-          <div>
+        <div className="page-heading notification-heading workspace-hero-heading workspace-hero-heading--notifications">
+          <div className="workspace-hero-copy">
+            <span className="workspace-hero-icon" aria-hidden="true">🔔</span>
+            <div>
             <p className="section-eyebrow">CẬP NHẬT</p>
             <h1>Thông báo</h1>
             <p className="page-description">
               Theo dõi lời mời và các hoạt động liên quan đến bạn.
             </p>
+            </div>
           </div>
           {notifications.some((item) => !item.read_at) && (
             <button
