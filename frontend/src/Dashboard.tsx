@@ -1,4 +1,25 @@
 import { useCallback, useEffect, useState } from 'react'
+import {
+  Activity,
+  ArrowRight,
+  Bell,
+  CalendarDays,
+  ChartNoAxesCombined,
+  CircleAlert,
+  CircleCheck,
+  CircleDashed,
+  Clock3,
+  FolderKanban,
+  ListChecks,
+  Plus,
+  Search,
+  Sparkles,
+  TrendingUp,
+  Zap,
+} from 'lucide-react'
+import dashboardBanner from '../../banner.png'
+import cityBanner from '../../citybanner.png'
+import aiMascot from '../../IconAI.png'
 import './Dashboard.css'
 
 type TaskStatus = 'todo' | 'in_progress' | 'done'
@@ -65,10 +86,13 @@ interface User {
 
 interface DashboardProps {
   user: User
+  unreadNotificationCount: number
   onOpenTasks: () => void
   onOpenProjects: () => void
+  onOpenNotifications: () => void
   onOpenGroup: (groupId: string, projectId: string | null) => void
   onOpenNavigation: () => void
+  onSearchTasks: (query: string) => void
 }
 
 const statusLabels: Record<TaskStatus, string> = {
@@ -162,10 +186,13 @@ function getTaskTypeLabel(task: DashboardTask) {
 
 export default function Dashboard({
   user,
+  unreadNotificationCount,
   onOpenTasks,
   onOpenProjects,
+  onOpenNotifications,
   onOpenGroup,
   onOpenNavigation,
+  onSearchTasks,
 }: DashboardProps) {
   const [overview, setOverview] = useState<DashboardOverview | null>(null)
   const [loading, setLoading] = useState(true)
@@ -174,12 +201,14 @@ export default function Dashboard({
   const [loadingMoreProjects, setLoadingMoreProjects] = useState(false)
   const [projectLoadError, setProjectLoadError] = useState('')
   const [showAllProjects, setShowAllProjects] = useState(false)
+  const [searchText, setSearchText] = useState('')
 
   const loadOverview = useCallback(async (signal: AbortSignal) => {
     setError('')
     try {
       const response = await fetch('/api/dashboard/overview', {
         credentials: 'include',
+        cache: 'no-store',
         signal,
       })
       if (!response.ok) {
@@ -221,7 +250,7 @@ export default function Dashboard({
       const nextPage = overview.projectPage + 1
       const response = await fetch(
         `/api/dashboard/overview?projectPage=${nextPage}`,
-        { credentials: 'include' },
+        { credentials: 'include', cache: 'no-store' },
       )
       if (!response.ok) {
         throw new Error(await getApiError(response, 'Không thể tải thêm dự án.'))
@@ -252,7 +281,7 @@ export default function Dashboard({
   const currentTime = overview?.generatedAt ?? 0
   const chartTotal = stats ? stats.todo + stats.in_progress + stats.done : 0
   const chartBackground = stats && chartTotal > 0
-    ? `conic-gradient(#93a99a 0% ${stats.todo / chartTotal * 100}%, #e8a34c ${stats.todo / chartTotal * 100}% ${(stats.todo + stats.in_progress) / chartTotal * 100}%, #3c9870 ${(stats.todo + stats.in_progress) / chartTotal * 100}% 100%)`
+    ? `conic-gradient(#6f8cff 0% ${stats.todo / chartTotal * 100}%, #a879ff ${stats.todo / chartTotal * 100}% ${(stats.todo + stats.in_progress) / chartTotal * 100}%, #35c99a ${(stats.todo + stats.in_progress) / chartTotal * 100}% 100%)`
     : undefined
   const maximumMonthlyCount = Math.max(
     1,
@@ -263,6 +292,14 @@ export default function Dashboard({
   const projectsToShow = showAllProjects
     ? overview?.projects ?? []
     : overview?.projects.slice(0, 6) ?? []
+  const statCards = stats
+    ? [
+        { label: 'Tổng công việc', value: stats.total, tone: 'blue', icon: <ListChecks /> },
+        { label: 'Chưa bắt đầu', value: stats.todo, tone: 'purple', icon: <CircleDashed /> },
+        { label: 'Đang thực hiện', value: stats.in_progress, tone: 'green', icon: <TrendingUp /> },
+        { label: 'Đã hoàn thành', value: stats.done, tone: 'orange', icon: <CircleCheck /> },
+      ]
+    : []
 
   return (
     <main className="tasks-main dashboard-main">
@@ -277,28 +314,75 @@ export default function Dashboard({
             <path d="M4 6h16M4 12h16M4 18h16" />
           </svg>
         </button>
-        <div className="breadcrumbs">
-          <span>Không gian cá nhân</span>
-          <span>/</span>
-          <strong>Dashboard</strong>
-        </div>
-        <div className="topbar-actions">
-          <span className="topbar-greeting">Xin chào, {user.displayName}</span>
-          <div className="topbar-avatar" aria-hidden="true">
-            {user.displayName.trim().slice(0, 1).toLocaleUpperCase('vi-VN')}
+        <form
+          className="dashboard-search"
+          role="search"
+          onSubmit={(event) => {
+            event.preventDefault()
+            onSearchTasks(searchText.trim())
+          }}
+        >
+          <Search size={18} aria-hidden="true" />
+          <input
+            type="search"
+            aria-label="Tìm công việc"
+            placeholder="Tìm công việc của bạn..."
+            value={searchText}
+            onChange={(event) => setSearchText(event.target.value)}
+          />
+          <button type="submit" aria-label="Tìm công việc">
+            <ArrowRight size={17} />
+          </button>
+        </form>
+        <div className="dashboard-header-actions">
+          <button
+            className="dashboard-header-icon"
+            type="button"
+            aria-label={
+              unreadNotificationCount
+                ? `Mở thông báo, ${unreadNotificationCount} thông báo chưa đọc`
+                : 'Mở thông báo'
+            }
+            onClick={onOpenNotifications}
+          >
+            <Bell size={19} />
+            {unreadNotificationCount > 0 && (
+              <span className="dashboard-notification-count">{unreadNotificationCount}</span>
+            )}
+          </button>
+          <div className="dashboard-profile">
+            <div className="dashboard-profile-avatar" aria-hidden="true">
+              {user.displayName.trim().slice(0, 1).toLocaleUpperCase('vi-VN')}
+            </div>
+            <div>
+              <strong>{user.displayName}</strong>
+              <span>Không gian cá nhân</span>
+            </div>
           </div>
         </div>
       </header>
 
       <div className="tasks-content dashboard-content">
         <section className="dashboard-welcome">
+          <img className="dashboard-hero-image" src={dashboardBanner} alt="" />
           <div className="dashboard-welcome-copy">
-            <p className="section-eyebrow">TỔNG QUAN CÔNG VIỆC</p>
-            <h1>
-              {overview ? `${getGreeting(new Date(currentTime).getHours())}, ` : 'Xin chào, '}
-              {user.displayName}
-            </h1>
-            <p>
+            <span className="dashboard-greeting-pill">
+              <i />{overview ? getGreeting(new Date(currentTime).getHours()) : 'Chào mừng đến với TaskFlow'}
+            </span>
+            <h1>Công việc của tôi <span aria-hidden="true">👋</span></h1>
+            <p>Cùng TaskFlow biến kế hoạch thành hiện thực, từng bước một.</p>
+            <div className="dashboard-welcome-actions">
+              <button className="button button--primary" type="button" onClick={onOpenTasks}>
+                <ListChecks size={17} /> Xem công việc <ArrowRight size={16} />
+              </button>
+              {stats && stats.overdue > 0 && (
+                <span className="dashboard-overdue-note">
+                  <CircleAlert size={15} /> {stats.overdue} công việc quá hạn
+                </span>
+              )}
+            </div>
+            <span className="dashboard-hero-date">
+              <CalendarDays size={15} />
               {overview
                 ? new Intl.DateTimeFormat('vi-VN', {
                     weekday: 'long',
@@ -306,13 +390,8 @@ export default function Dashboard({
                     month: 'long',
                     year: 'numeric',
                   }).format(currentTime)
-                : 'Đang tải ngày hiện tại…'}
-            </p>
-          </div>
-          <div className="dashboard-welcome-actions">
-            <button className="button button--primary" type="button" onClick={onOpenTasks}>
-              Xem công việc của tôi
-            </button>
+                : 'Đang cập nhật ngày hiện tại…'}
+            </span>
           </div>
           <div className="dashboard-hero-decoration" aria-hidden="true">
             <span className="dashboard-orbit dashboard-orbit--one" />
@@ -342,17 +421,11 @@ export default function Dashboard({
           <>
             <section className="dashboard-stat-grid" aria-label="Thống kê công việc">
               {loading || !stats ? (
-                Array.from({ length: 5 }, (_, index) => (
+                Array.from({ length: 4 }, (_, index) => (
                   <div className="dashboard-stat-card dashboard-skeleton" key={index} />
                 ))
               ) : (
-                [
-                  { label: 'Công việc của tôi', value: stats.total, tone: 'green', icon: '◎' },
-                  { label: 'Chưa bắt đầu', value: stats.todo, tone: 'gray', icon: '○' },
-                  { label: 'Đang thực hiện', value: stats.in_progress, tone: 'amber', icon: '◒' },
-                  { label: 'Đã hoàn thành', value: stats.done, tone: 'blue', icon: '✓' },
-                  { label: 'Quá hạn', value: stats.overdue, tone: 'red', icon: '!' },
-                ].map((item) => (
+                statCards.map((item) => (
                   <button
                     className={`dashboard-stat-card dashboard-stat-card--${item.tone}`}
                     key={item.label}
@@ -361,7 +434,8 @@ export default function Dashboard({
                   >
                     <span className="dashboard-stat-icon" aria-hidden="true">{item.icon}</span>
                     <span className="dashboard-stat-label">{item.label}</span>
-                    <strong>{item.value}</strong>
+                    <strong>{item.value.toLocaleString('vi-VN')}</strong>
+                    <span className="dashboard-stat-caption">Trong tất cả không gian</span>
                   </button>
                 ))
               )}
@@ -372,10 +446,10 @@ export default function Dashboard({
                 <div className="dashboard-panel-heading">
                   <div>
                     <p className="section-eyebrow">CẦN CHÚ Ý</p>
-                    <h2>Công việc của tôi</h2>
+                    <h2><ListChecks size={19} /> Công việc cần chú ý</h2>
                   </div>
                   <button type="button" className="dashboard-text-button" onClick={onOpenTasks}>
-                    Xem tất cả
+                    Xem tất cả <ArrowRight size={14} />
                   </button>
                 </div>
                 {loading ? (
@@ -445,7 +519,7 @@ export default function Dashboard({
                 <div className="dashboard-panel-heading">
                   <div>
                     <p className="section-eyebrow">PHÂN BỐ</p>
-                    <h2>Trạng thái công việc</h2>
+                    <h2><CircleDashed size={19} /> Trạng thái công việc</h2>
                   </div>
                 </div>
                 {loading ? (
@@ -476,7 +550,7 @@ export default function Dashboard({
                 <div className="dashboard-panel-heading">
                   <div>
                     <p className="section-eyebrow">6 THÁNG GẦN ĐÂY</p>
-                    <h2>Công việc phát sinh và hoàn thành</h2>
+                    <h2><ChartNoAxesCombined size={19} /> Công việc phát sinh và hoàn thành</h2>
                   </div>
                 </div>
                 {loading ? (
@@ -518,7 +592,7 @@ export default function Dashboard({
                 <div className="dashboard-panel-heading">
                   <div>
                     <p className="section-eyebrow">CẬP NHẬT MỚI</p>
-                    <h2>Hoạt động gần đây</h2>
+                    <h2><Activity size={19} /> Hoạt động gần đây</h2>
                   </div>
                 </div>
                 {loading ? (
@@ -535,7 +609,10 @@ export default function Dashboard({
                         <div>
                           <strong>{activity.actor_name ?? 'Thành viên'}</strong>
                           <p>{activityLabels[activity.event_type] ?? 'Đã cập nhật hoạt động trong nhóm'}</p>
-                          <span>{activity.group_name} · {formatActivityTime(activity.created_at)}</span>
+                          <span className="dashboard-activity-time">
+                            <Clock3 size={12} />
+                            {activity.group_name} · {formatActivityTime(activity.created_at)}
+                          </span>
                         </div>
                       </li>
                     ))}
@@ -549,11 +626,12 @@ export default function Dashboard({
               </section>
             </div>
 
+            <div className="dashboard-projects-ai-grid">
             <section className="dashboard-panel dashboard-project-panel">
               <div className="dashboard-panel-heading">
                 <div>
                   <p className="section-eyebrow">THEO DÕI TIẾN ĐỘ</p>
-                  <h2>Dự án của tôi</h2>
+                  <h2><FolderKanban size={19} /> Dự án của tôi</h2>
                 </div>
                 {overview && overview.projectTotal > 6 && (
                   <button
@@ -628,10 +706,20 @@ export default function Dashboard({
                             : onOpenProjects()
                         }
                       >
-                        Mở dự án <span aria-hidden="true">→</span>
+                        Mở dự án <ArrowRight size={15} />
                       </button>
                     </article>
                   ))}
+                  <button
+                    className="dashboard-project-create"
+                    type="button"
+                    onClick={onOpenProjects}
+                  >
+                    <span className="dashboard-project-create-icon"><Plus size={19} /></span>
+                    <strong>Tạo dự án mới</strong>
+                    <span>Bắt đầu dự án tiếp theo của bạn</span>
+                    <ArrowRight className="dashboard-project-create-arrow" size={16} />
+                  </button>
                 </div>
               ) : (
                 <div className="dashboard-empty">
@@ -670,6 +758,23 @@ export default function Dashboard({
                 </div>
               )}
             </section>
+            <aside className="dashboard-ai-card">
+              <img className="dashboard-ai-city" src={cityBanner} alt="" />
+              <div className="dashboard-ai-card-copy">
+                <span className="dashboard-ai-kicker"><Sparkles size={15} /> TASKFLOW AI</span>
+                <h2>Trợ lý AI TaskFlow</h2>
+                <p>Gợi ý kế hoạch, phân tích công việc và giúp bạn tập trung vào điều quan trọng.</p>
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new Event('taskflow-open-ai'))}
+                >
+                  Trò chuyện ngay <ArrowRight size={15} />
+                </button>
+              </div>
+              <img className="dashboard-ai-mascot" src={aiMascot} alt="" />
+              <span className="dashboard-ai-glow" aria-hidden="true"><Zap size={17} /></span>
+            </aside>
+            </div>
           </>
         )}
       </div>

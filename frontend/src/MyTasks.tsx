@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import taskflowLogo from '../../logo.png'
 import Dashboard from './Dashboard.js'
 import GroupManagement from './GroupManagement.js'
 import NotificationCenter from './NotificationCenter.js'
@@ -1406,7 +1407,7 @@ export default function MyTasks({
   )
 
   return (
-    <div className={`tasks-app${sidebarCollapsed ? ' tasks-app--sidebar-collapsed' : ''}`}>
+    <div className={`tasks-app${sidebarCollapsed ? ' tasks-app--sidebar-collapsed' : ''}${selectedNav === 'dashboard' ? ' tasks-app--dashboard' : ''}`}>
       {mobileNavOpen && (
         <button
           className="mobile-nav-backdrop"
@@ -1416,7 +1417,7 @@ export default function MyTasks({
       )}
       <aside className={`tasks-sidebar${sidebarCollapsed ? ' tasks-sidebar--collapsed' : ''}${mobileNavOpen ? ' tasks-sidebar--open' : ''}`}>
         <a className="tasks-brand" href="/" aria-label="TaskFlow">
-          <span className="tasks-brand-mark">T</span>
+          <img className="tasks-brand-logo" src={taskflowLogo} alt="" />
           <span>TaskFlow</span>
         </a>
         <p className="sidebar-caption">KHÔNG GIAN CỦA BẠN</p>
@@ -1513,7 +1514,18 @@ export default function MyTasks({
       ) : selectedNav === 'dashboard' ? (
         <Dashboard
           user={user}
+          unreadNotificationCount={unreadNotificationCount}
           onOpenTasks={() => setSelectedNav('tasks')}
+          onSearchTasks={(query) => {
+            setSearch(query)
+            setDebouncedSearch(query)
+            setPage(1)
+            setView('all')
+            setStatus('')
+            setPriority('')
+            setShowArchived(false)
+            setSelectedNav('tasks')
+          }}
           onOpenProjects={() => {
             setGroupToOpen(null)
             setProjectToOpen(null)
@@ -1521,6 +1533,7 @@ export default function MyTasks({
             setSelectedNav('projects')
             window.history.pushState({}, '', '/projects')
           }}
+          onOpenNotifications={() => setSelectedNav('notifications')}
           onOpenGroup={(groupId, projectId) => {
             setGroupToOpen(groupId)
             setProjectToOpen(projectId)

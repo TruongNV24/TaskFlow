@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import aiMascot from '../../IconAI.png'
 import './AiChatWidget.css'
 
@@ -133,7 +133,7 @@ export default function AiChatWidget() {
     }
   }, [isOpen, messages, isSending])
 
-  function openChat() {
+  const openChat = useCallback(() => {
     if (closeTimer.current !== null) {
       window.clearTimeout(closeTimer.current)
       closeTimer.current = null
@@ -143,7 +143,12 @@ export default function AiChatWidget() {
     setIsMinimized(false)
     setGreetingVisible(false)
     setNotificationPreview(null)
-  }
+  }, [])
+
+  useEffect(() => {
+    window.addEventListener('taskflow-open-ai', openChat)
+    return () => window.removeEventListener('taskflow-open-ai', openChat)
+  }, [openChat])
 
   function closeChat() {
     setIsOpen(false)

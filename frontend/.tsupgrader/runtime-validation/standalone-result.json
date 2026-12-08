@@ -1,7 +1,7 @@
 {
-  "planHash": "5113a3f14200fa80e34feb51e7ac200e444925ee7b0aa4ca9cbf28d3de79a935",
+  "planHash": "924c752ee9b0007e655a184a78b2fe3f90a027bd82b92fc9bb8107293b593722",
   "phase": "standalone",
-  "recordedAtUtc": "2026-12-08T01:54:50.9361656Z",
+  "recordedAtUtc": "2026-12-08T03:02:59.2514641Z",
   "retryCount": 1,
   "resetBaseline": false,
   "complete": true,
@@ -19,8 +19,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": 0,
-        "outputSample": "\r\n\u003E frontend@0.0.0 build\r\n\u003E tsc -b \u0026\u0026 vite build\r\n\r\n\u001B[36mvite v8.3.5 \u001B[32mbuilding client environment for production...\u001B[36m\u001B[39m\r\ntransforming...\r\n\u2713 35 modules transformed.\r\nrendering chunks...\r\ncomputing gzip size...\r\ndist/index.html                      0.44 kB \u2502 gzip:   0.28 kB\r\ndist/assets/IconAI-C5t6CpEA.png  1,000.49 kB\r\ndist/assets/index-Co2pAnj7.css      97.92 kB \u2502 gzip:  19.53 kB\r\ndist/assets/index-D28ixQJ7.js      440.88 kB \u2502 gzip: 115.55 kB\r\n\r\n\u001B[32m\u2713 built in 173ms\u001B[39m\r\n",
-        "durationMs": 4509
+        "outputSample": "\r\n\u003E frontend@0.0.0 build\r\n\u003E tsc -b \u0026\u0026 vite build\r\n\r\n\u001B[36mvite v8.3.5 \u001B[32mbuilding client environment for production...\u001B[36m\u001B[39m\r\ntransforming...\r\n\u2713 2233 modules transformed.\r\nrendering chunks...\r\ncomputing gzip size...\r\ndist/index.html                          0.44 kB \u2502 gzip:   0.28 kB\r\ndist/assets/banner-C9wXwKJY.webp       864.95 kB\r\ndist/assets/IconAI-C5t6CpEA.png      1,000.49 kB\r\ndist/assets/citybanner-Dsf1BQK0.png  1,306.71 kB\r\ndist/assets/index-CcH2aOK4.css         120.72 kB \u2502 gzip:  23.57 kB\r\ndist/assets/index-Bhuxue2j.js          457.02 kB \u2502 gzip: 124.38 kB\r\n\r\n\u001B[32m\u2713 built in 444ms\u001B[39m\r\n",
+        "durationMs": 7987
       },
       {
         "name": "frontend-lint",
@@ -31,8 +31,29 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": 0,
-        "outputSample": "\r\n\u003E frontend@0.0.0 lint\r\n\u003E oxlint\r\n\r\nsrc/ProjectTeams.tsx:189:7: warning react(set-state-in-effect): Calling setState synchronously within an effect can trigger cascading renders help: Effects should synchronize React with external systems. Calling setState synchronously inside an effect starts another render and is usually unnecessary. Derive the value during render, initialize state directly, or update it from the event that caused the change. Use an effect only when synchronizing with an external system.\r\nsrc/PersonalProjects.tsx:695:24: warning react(purity): Cannot call impure function during render help: \u0060Date\u0060 is an impure function. Calling an impure function can produce unstable results that update unpredictably when the component re-renders\r\nsrc/GroupManagement.tsx:2931:33: warning react(immutability): This value cannot be modified help: Modifying a value returned from \u0027useState()\u0027, which should not be modified directly. Use the setter function to update instead\r\nsrc/GroupManagement.tsx:1342:46: warning react(purity): Cannot call impure function during render help: \u0060Date.now\u0060 is an impure function. Calling an impure function can produce unstable results that update unpredictably when the component re-renders\r\n",
-        "durationMs": 764
+        "outputSample": "\r\n\u003E frontend@0.0.0 lint\r\n\u003E oxlint\r\n\r\nsrc/ProjectTeams.tsx:189:7: warning react(set-state-in-effect): Calling setState synchronously within an effect can trigger cascading renders help: Effects should synchronize React with external systems. Calling setState synchronously inside an effect starts another render and is usually unnecessary. Derive the value during render, initialize state directly, or update it from the event that caused the change. Use an effect only when synchronizing with an external system.\r\nsrc/PersonalProjects.tsx:700:24: warning react(purity): Cannot call impure function during render help: \u0060Date\u0060 is an impure function. Calling an impure function can produce unstable results that update unpredictably when the component re-renders\r\nsrc/GroupManagement.tsx:2931:33: warning react(immutability): This value cannot be modified help: Modifying a value returned from \u0027useState()\u0027, which should not be modified directly. Use the setter function to update instead\r\nsrc/GroupManagement.tsx:1342:46: warning react(purity): Cannot call impure function during render help: \u0060Date.now\u0060 is an impure function. Calling an impure function can produce unstable results that update unpredictably when the component re-renders\r\n",
+        "durationMs": 873
+      },
+      {
+        "name": "tests-pass",
+        "kind": "process",
+        "verificationMethod": "test-results",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "\r\n\u003E frontend@0.0.0 test\r\n\u003E vitest run\r\n\r\n\r\n RUN  v5.1.2 E:/TaskFlow/frontend\r\n\r\n\r\n Test Files  1 passed (1)\r\n      Tests  2 passed (2)\r\n   Start at  10:02:38\r\n   Duration  1.84s (environment 55%, import 21%, tests 17%, transform 7%)\r\n\r\n",
+        "durationMs": 3189,
+        "testResults": {
+          "testFramework": "vitest",
+          "runnerDetectedFrom": "package_json",
+          "testsTotal": 2,
+          "testsPassed": 2,
+          "testsFailed": 0,
+          "testsSkipped": 0,
+          "parseFailed": false
+        }
       },
       {
         "name": "backend-typecheck",
@@ -44,10 +65,10 @@
         "skippedReason": null,
         "exitCode": 0,
         "outputSample": "\r\n\u003E taskflow-backend@1.0.0 typecheck\r\n\u003E tsc --project tsconfig.json --noEmit\r\n\r\n",
-        "durationMs": 2408
+        "durationMs": 2740
       },
       {
-        "name": "tests-pass",
+        "name": "backend-tests-pass",
         "kind": "process",
         "verificationMethod": "test-results",
         "passed": false,
@@ -55,8 +76,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": 1,
-        "outputSample": "\r\n\u003E taskflow-backend@1.0.0 test\r\n\u003E tsx --test test/database.test.ts test/e2e-safety.test.ts test/auth.test.ts test/tasks.test.ts test/groups.test.ts test/dashboard.test.ts test/authorization.test.ts test/team-project.test.ts test/task-team.test.ts test/project-workspace.test.ts test/ai-chat.test.ts test/settings.test.ts\r\n\r\n\u25B6 AI TaskFlow context\r\n  \u2714 uses authenticated personal task data and the dashboard counting rules (74.1748ms)\r\n  \u2714 retrieves projects only through authorized, active memberships (24.2178ms)\r\n  \u2714 limits Team data and member workloads to a user participating in that project Team or its Project Manager (25.4088ms)\r\n  \u2714 does not query TaskFlow data for ordinary questions (30.0969ms)\r\n  \u2714 retrieves notifications only for the authenticated recipient when requested (53.1046ms)\r\nAI TaskFlow context retrieval failed. { errorName: \u0027Error\u0027 }\r\n  \u2714 does not ask Gemini to guess when TaskFlow context retrieval fails (24.2519ms)\r\n\u2714 AI TaskFlow context (531.9393ms)\r\n\u25B6 authentication API\r\n  \u2714 reports Gemini configuration status without exposing values (6.2712ms)\r\n  \u2714 creates a session after a valid bcrypt password and returns minimal user data (318.2877ms)\r\n  \u2714 uses the same generic message for unknown email and wrong password (47.017ms)\r\n  \u2714 rejects missing and malformed login data before authenticating (38.453ms)\r\n  \u2714 accepts account registration requests without revealing duplicate emails (29.2357ms)\r\n  \u2714 rejects weak or incomplete registration input (8.7967ms)\r\n  \u2714 reports registration unavailable without SMTP and does not create an account (27.7003ms)\r\n  \u2714 returns a local verification link only in development when SMTP is unavailable (30.4203ms)\r\n  \u2714 activates accounts only with a valid email verification token (8.9874ms)\r\n  \u2714 returns 401 for unauthenticated current-user requests and protects APIs (48.4195ms)\r\n  \u2714 regenerates the session identifier on login and invalidates the old identifier (45.2841ms)\r\n  \u2714 destroys the session on logout and rejects its former cookie (32.0055ms)\r\n  \u2714 rejects unsafe requests without the trusted origin and sets exact credentialed CORS headers (15.3446ms)\r\n  \u2714 rate-limits repeated login attempts (33.6572ms)\r\n  \u2714 expires the session cookie and rejects an expired session (121.9128ms)\r\n  \u2714 marks production cookies Secure when HTTPS is forwarded by the trusted proxy (3025.1202ms)\r\n  \u2714 requires authentication and reports when the AI service is not configured (17.2781ms)\r\nGemini chat completion failed. {\r\n  httpStatus: 400,\r\n  errorCode: \u0027unknown\u0027,\r\n  message: \u0027{\u0022error\u0022:{\u0022code\u0022:400,\u0022status\u0022:\u0022INVALID_ARGUMENT\u0022,\u0022message\u0022:\u0022Test Gemini API response\u0022}}\u0027\r\n}\r\n  \u2714 returns the configuration warning only when the Gemini key is missing (51.6573ms)\r\n  \u2714 validates chat input and returns a reply from the configured completion (43.7667ms)\r\n  \u2714 logs safe Gemini diagnostics and returns a useful error when completion fails (3035.7018ms)\r\n\u2714 authentication API (7099.2896ms)\r\n\u25B6 Authorization Core\r\n  \u2714 resolves Project Manager and Project Member through Project-wide access (2.0392ms)\r\n  \u2714 rejects Team Member that only belongs to a Team (0.4895ms)\r\n  \u2714 does not grant Project access to Team Leader (0.2978ms)\r\n  \u2714 distinguishes Team Leader and Project Team Leader (0.4879ms)\r\n  \u2714 restricts Project Team Leader to its Project Team (0.3522ms)\r\n  \u2714 requires active Project Team Member for Team access (0.3001ms)\r\n  \u2714 protects Task scope for project and rejects outsiders (0.5101ms)\r\n  \u2714 preserves Personal Task owner access (0.2785ms)\r\n  \u2714 accepts active Team Assignment for Team scope (0.2882ms)\r\n\u2714 Authorization Core (7.1751ms)\r\n\u25B6 Authorization Core HTTP scope\r\n  \u2714 allows Project Member to read Project detail (31.1746ms)\r\n  \u2714 allows a direct Project Member to read only that Project task list (12.1955ms)\r\n  \u2714 rejects unauthenticated Comment/Task access (8.0113ms)\r\n  \u2714 allows a Project Member without group membership to read and submit Task comments (20.1657ms)\r\n\u2714 Authorization Core HTTP scope (3422.8035ms)\r\n\u25B6 dashboard overview API\r\n  \u2714 requires an authenticated session (21.8127ms)\r\n  \u2714 returns dashboard data scoped to the \n\u2026[truncated]",
-        "durationMs": 14210,
+        "outputSample": "\r\n\u003E taskflow-backend@1.0.0 test\r\n\u003E tsx --test test/database.test.ts test/e2e-safety.test.ts test/auth.test.ts test/tasks.test.ts test/groups.test.ts test/dashboard.test.ts test/authorization.test.ts test/team-project.test.ts test/task-team.test.ts test/project-workspace.test.ts test/ai-chat.test.ts test/settings.test.ts\r\n\r\n\u25B6 AI TaskFlow context\r\n  \u2714 uses authenticated personal task data and the dashboard counting rules (48.0156ms)\r\n  \u2714 retrieves projects only through authorized, active memberships (12.9522ms)\r\n  \u2714 limits Team data and member workloads to a user participating in that project Team or its Project Manager (69.7201ms)\r\n  \u2714 does not query TaskFlow data for ordinary questions (16.3153ms)\r\n  \u2714 retrieves notifications only for the authenticated recipient when requested (8.9151ms)\r\nAI TaskFlow context retrieval failed. { errorName: \u0027Error\u0027 }\r\n  \u2714 does not ask Gemini to guess when TaskFlow context retrieval fails (23.5461ms)\r\n\u2714 AI TaskFlow context (442.6211ms)\r\n\u25B6 authentication API\r\n  \u2714 reports Gemini configuration status without exposing values (6.2427ms)\r\n  \u2714 creates a session after a valid bcrypt password and returns minimal user data (240.9683ms)\r\n  \u2714 uses the same generic message for unknown email and wrong password (64.2601ms)\r\n  \u2714 rejects missing and malformed login data before authenticating (28.208ms)\r\n  \u2714 accepts account registration requests without revealing duplicate emails (27.651ms)\r\n  \u2714 rejects weak or incomplete registration input (13.1181ms)\r\n  \u2714 reports registration unavailable without SMTP and does not create an account (32.8824ms)\r\n  \u2714 returns a local verification link only in development when SMTP is unavailable (63.9845ms)\r\n  \u2714 activates accounts only with a valid email verification token (57.3004ms)\r\n  \u2714 returns 401 for unauthenticated current-user requests and protects APIs (30.2084ms)\r\n  \u2714 regenerates the session identifier on login and invalidates the old identifier (103.4516ms)\r\n  \u2714 destroys the session on logout and rejects its former cookie (23.0255ms)\r\n  \u2714 rejects unsafe requests without the trusted origin and sets exact credentialed CORS headers (50.2148ms)\r\n  \u2714 rate-limits repeated login attempts (45.1653ms)\r\n  \u2714 expires the session cookie and rejects an expired session (125.4587ms)\r\n  \u2714 marks production cookies Secure when HTTPS is forwarded by the trusted proxy (3023.8486ms)\r\n  \u2714 requires authentication and reports when the AI service is not configured (16.0916ms)\r\nGemini chat completion failed. {\r\n  httpStatus: 400,\r\n  errorCode: \u0027unknown\u0027,\r\n  message: \u0027{\u0022error\u0022:{\u0022code\u0022:400,\u0022status\u0022:\u0022INVALID_ARGUMENT\u0022,\u0022message\u0022:\u0022Test Gemini API response\u0022}}\u0027\r\n}\r\n  \u2714 returns the configuration warning only when the Gemini key is missing (33.3949ms)\r\n  \u2714 validates chat input and returns a reply from the configured completion (42.1683ms)\r\n  \u2714 logs safe Gemini diagnostics and returns a useful error when completion fails (3021.7409ms)\r\n\u2714 authentication API (7154.7927ms)\r\n\u25B6 Authorization Core\r\n  \u2714 resolves Project Manager and Project Member through Project-wide access (1.787ms)\r\n  \u2714 rejects Team Member that only belongs to a Team (0.331ms)\r\n  \u2714 does not grant Project access to Team Leader (0.2659ms)\r\n  \u2714 distinguishes Team Leader and Project Team Leader (0.4946ms)\r\n  \u2714 restricts Project Team Leader to its Project Team (0.3002ms)\r\n  \u2714 requires active Project Team Member for Team access (0.2891ms)\r\n  \u2714 protects Task scope for project and rejects outsiders (16.5502ms)\r\n  \u2714 preserves Personal Task owner access (5.8031ms)\r\n  \u2714 accepts active Team Assignment for Team scope (1.0647ms)\r\n\u2714 Authorization Core (30.9962ms)\r\n\u25B6 Authorization Core HTTP scope\r\n  \u2714 allows Project Member to read Project detail (18.5869ms)\r\n  \u2714 allows a direct Project Member to read only that Project task list (8.733ms)\r\n  \u2714 rejects unauthenticated Comment/Task access (21.4897ms)\r\n  \u2714 allows a Project Member without group membership to read and submit Task comments (20.1876ms)\r\n\u2714 Authorization Core HTTP scope (3402.196ms)\r\n\u25B6 dashboard overview API\r\n  \u2714 requires an authenticated session (28.3194ms)\r\n  \u2714 returns dashboard data scoped to the \n\u2026[truncated]",
+        "durationMs": 14395,
         "testResults": {
           "testFramework": "unknown",
           "runnerDetectedFrom": "none",
@@ -76,8 +97,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": null,
-        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\n\u003Chtml lang=\u0022vi\u0022\u003E\n  \u003Chead\u003E\n    \u003Cscript type=\u0022module\u0022\u003Eimport { injectIntoGlobalHook } from \u0022/@react-refresh\u0022;\ninjectIntoGlobalHook(window);\nwindow.$RefreshReg$ = () =\u003E {};\nwindow.$RefreshSig$ = () =\u003E (type) =\u003E type;\u003C/script\u003E\n\n    \u003Cscript type=\u0022module\u0022 src=\u0022/@vite/client\u0022\u003E\u003C/script\u003E\n\n    \u003Cmeta charset=\u0022UTF-8\u0022 /\u003E\n    \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1.0\u0022 /\u003E\n    \u003Cmeta name=\u0022theme-color\u0022 content=\u0022#fbfcfa\u0022 /\u003E\n    \u003Ctitle\u003ETaskFlow\u003C/title\u003E\n  \u003C/head\u003E\n  \u003Cbody\u003E\n    \u003Cdiv id=\u0022root\u0022\u003E\u003C/div\u003E\n    \u003Cscript type=\u0022module\u0022 src=\u0022/src/main.tsx\u0022\u003E\u003C/script\u003E\n  \u003C/body\u003E\n\u003C/html\u003E\n",
-        "durationMs": 18
+        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\n\u003Chtml lang=\u0022vi\u0022\u003E\n  \u003Chead\u003E\n    \u003Cscript type=\u0022module\u0022\u003Eimport { injectIntoGlobalHook } from \u0022/@react-refresh\u0022;\ninjectIntoGlobalHook(window);\nwindow.$RefreshReg$ = () =\u003E {};\nwindow.$RefreshSig$ = () =\u003E (type) =\u003E type;\u003C/script\u003E\n\n    \u003Cscript type=\u0022module\u0022 src=\u0022/@vite/client\u0022\u003E\u003C/script\u003E\n\n    \u003Cmeta charset=\u0022UTF-8\u0022 /\u003E\n    \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1.0\u0022 /\u003E\n    \u003Cmeta name=\u0022theme-color\u0022 content=\u0022#fbfcfa\u0022 /\u003E\n    \u003Ctitle\u003ETaskFlow\u003C/title\u003E\n  \u003C/head\u003E\n  \u003Cbody\u003E\n    \u003Cdiv id=\u0022root\u0022\u003E\u003C/div\u003E\n    \u003Cscript type=\u0022module\u0022 src=\u0022/src/main.tsx\u0022\u003E\u003C/script\u003E\n  \u003C/body\u003E\n\u003C/html\u003E\n\n--- server output ---\n\r\n\u003E frontend@0.0.0 dev\r\n\u003E vite --host 127.0.0.1 --port 5174 --strictPort\r\n\r\n\r\n  \u001B[32m\u001B[1mVITE\u001B[22m v8.3.5\u001B[39m  \u001B[2mready in \u001B[0m\u001B[1m303\u001B[22m\u001B[2m\u001B[0m ms\u001B[22m\r\n\r\n  \u001B[32m\u279C\u001B[39m  \u001B[1mLocal\u001B[22m:   \u001B[36mhttp://127.0.0.1:\u001B[1m5174\u001B[22m/\u001B[39m\r\n",
+        "durationMs": 1064
       },
       {
         "name": "api-health-and-db-ready",
@@ -89,7 +110,7 @@
         "skippedReason": null,
         "exitCode": 0,
         "outputSample": "",
-        "durationMs": 213
+        "durationMs": 424
       },
       {
         "name": "unauthenticated-group-api-rejected",
@@ -101,7 +122,7 @@
         "skippedReason": null,
         "exitCode": 0,
         "outputSample": "",
-        "durationMs": 116
+        "durationMs": 128
       }
     ],
     "executions": [
@@ -130,6 +151,17 @@
         "platform": "win32"
       },
       {
+        "source": "tests-pass",
+        "resolvedExecutable": "E:\\NodeJS\\npm.CMD",
+        "args": [
+          "test"
+        ],
+        "cwd": "E:\\TaskFlow\\frontend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
         "source": "backend-typecheck",
         "resolvedExecutable": "E:\\NodeJS\\npm.CMD",
         "args": [
@@ -142,7 +174,7 @@
         "platform": "win32"
       },
       {
-        "source": "tests-pass",
+        "source": "backend-tests-pass",
         "resolvedExecutable": "E:\\NodeJS\\npm.CMD",
         "args": [
           "test"
@@ -175,7 +207,7 @@
         "resolvedExecutable": "E:\\NodeJS\\node.EXE",
         "args": [
           "-e",
-          "Promise.all([\u0027http://127.0.0.1:3001/api/health\u0027,\u0027http://127.0.0.1:3001/api/health/db\u0027].map(async url =\u003E { const response = await fetch(url); if (response.status !== 200) process.exitCode = 1; })).catch(() =\u003E { process.exitCode = 1; })"
+          "Promise.all([\u0027http://127.0.0.1:3000/api/health\u0027,\u0027http://127.0.0.1:3000/api/health/db\u0027].map(async url =\u003E { const response = await fetch(url); if (response.status !== 200) process.exitCode = 1; })).catch(() =\u003E { process.exitCode = 1; })"
         ],
         "cwd": "E:\\TaskFlow\\backend",
         "env": {},
@@ -187,7 +219,7 @@
         "resolvedExecutable": "E:\\NodeJS\\node.EXE",
         "args": [
           "-e",
-          "fetch(\u0027http://127.0.0.1:3001/api/groups\u0027).then(response =\u003E { if (response.status !== 401) process.exitCode = 1; }).catch(() =\u003E { process.exitCode = 1; })"
+          "fetch(\u0027http://127.0.0.1:3000/api/groups\u0027).then(response =\u003E { if (response.status !== 401) process.exitCode = 1; }).catch(() =\u003E { process.exitCode = 1; })"
         ],
         "cwd": "E:\\TaskFlow\\backend",
         "env": {},

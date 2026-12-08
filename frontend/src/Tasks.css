@@ -4206,3 +4206,44 @@
     display: none;
   }
 }
+
+.tasks-brand-logo {
+  display: block;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  border-radius: 12px;
+  object-fit: contain;
+}
+
+.tasks-app--dashboard .tasks-sidebar {
+  border-right-color: #e8ebf8;
+  background:
+    radial-gradient(circle at 0 0, rgb(111 133 255 / 8%), transparent 14rem),
+    linear-gradient(180deg, #fff 0%, #fbfcff 100%);
+}
+
+.tasks-app--dashboard .tasks-brand {
+  color: #233455;
+}
+
+.tasks-app--dashboard .sidebar-link--active {
+  border-color: #e1e7ff;
+  background: linear-gradient(100deg, #edf1ff, #f3f5ff);
+  color: #506ce8;
+  box-shadow: inset 3px 0 #647bfa;
+}
+
+.tasks-app--dashboard .sidebar-link--active svg {
+  color: #5b74ed;
+}
+
+.tasks-app--dashboard .sidebar-caption {
+  color: #9ba5bd;
+}
+
+.tasks-app--dashboard .sidebar-collapse-toggle:hover,
+.tasks-app--dashboard .sidebar-link:not(.sidebar-link--active):hover {
+  background: #f2f4ff;
+  color: #526ce0;
+}
