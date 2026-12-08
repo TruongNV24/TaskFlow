@@ -204,7 +204,7 @@ function Icon({
   name,
   size = 18,
 }: {
-  name: 'grid' | 'check' | 'users' | 'folder' | 'bell' | 'settings' | 'plus' | 'search' | 'menu' | 'more' | 'calendar' | 'close'
+  name: 'grid' | 'check' | 'users' | 'folder' | 'bell' | 'settings' | 'plus' | 'search' | 'menu' | 'more' | 'calendar' | 'close' | 'chevron-left' | 'chevron-right'
   size?: number
 }) {
   const paths: Record<typeof name, React.ReactNode> = {
@@ -220,6 +220,8 @@ function Icon({
     more: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
     calendar: <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 11h18" /></>,
     close: <><path d="m18 6-12 12M6 6l12 12" /></>,
+    'chevron-left': <path d="m15 18-6-6 6-6" />,
+    'chevron-right': <path d="m9 18 6-6-6-6" />,
   }
 
   return (
@@ -574,6 +576,7 @@ export default function MyTasks({
   const [parentTaskToCreate, setParentTaskToCreate] = useState<Task | null>(null)
   const [archiveBusy, setArchiveBusy] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [selectedNav, setSelectedNav] = useState<'dashboard' | 'tasks' | 'groups' | 'projects' | 'notifications' | 'settings'>(
     window.location.pathname === '/invite/group'
       ? 'notifications'
@@ -1403,7 +1406,7 @@ export default function MyTasks({
   )
 
   return (
-    <div className="tasks-app">
+    <div className={`tasks-app${sidebarCollapsed ? ' tasks-app--sidebar-collapsed' : ''}`}>
       {mobileNavOpen && (
         <button
           className="mobile-nav-backdrop"
@@ -1411,18 +1414,37 @@ export default function MyTasks({
           onClick={() => setMobileNavOpen(false)}
         />
       )}
-      <aside className={`tasks-sidebar${mobileNavOpen ? ' tasks-sidebar--open' : ''}`}>
+      <aside className={`tasks-sidebar${sidebarCollapsed ? ' tasks-sidebar--collapsed' : ''}${mobileNavOpen ? ' tasks-sidebar--open' : ''}`}>
         <a className="tasks-brand" href="/" aria-label="TaskFlow">
           <span className="tasks-brand-mark">T</span>
           <span>TaskFlow</span>
         </a>
         <p className="sidebar-caption">KHÔNG GIAN CỦA BẠN</p>
+        <button
+          type="button"
+          className="sidebar-collapse-toggle"
+          aria-label={sidebarCollapsed ? 'Mở rộng menu' : 'Thu gọn menu'}
+          aria-expanded={!sidebarCollapsed}
+          title={sidebarCollapsed ? 'Mở rộng menu' : 'Thu gọn menu'}
+          onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
+        >
+          <Icon name={sidebarCollapsed ? 'chevron-right' : 'chevron-left'} size={17} />
+          <span>{sidebarCollapsed ? 'Mở rộng menu' : 'Thu gọn menu'}</span>
+        </button>
         <nav className="sidebar-nav" aria-label="Điều hướng chính">
           {navItems.map((item) => (
             <button
               key={item.key}
               className={`sidebar-link${item.active ? ' sidebar-link--active' : ''}`}
               type="button"
+              aria-label={
+                sidebarCollapsed
+                  ? item.key === 'notifications' && unreadNotificationCount > 0
+                    ? `${item.label}, ${unreadNotificationCount} thông báo chưa đọc`
+                    : item.label
+                  : undefined
+              }
+              title={sidebarCollapsed ? item.label : undefined}
               aria-current={item.active ? 'page' : undefined}
               onClick={() => {
                 if (item.key === 'dashboard') {

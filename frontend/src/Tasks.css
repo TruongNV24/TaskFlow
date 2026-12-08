@@ -4103,3 +4103,106 @@
     padding-left: 4px !important;
   }
 }
+
+.tasks-sidebar {
+  transition: width 180ms ease, padding 180ms ease, transform 180ms ease;
+}
+
+.tasks-main {
+  transition: margin-left 180ms ease;
+}
+
+.sidebar-collapse-toggle {
+  display: flex;
+  width: 100%;
+  min-height: 38px;
+  align-items: center;
+  gap: 9px;
+  margin: 0 0 12px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #78847c;
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sidebar-collapse-toggle:hover {
+  background: #f0f5f2;
+  color: #286b55;
+}
+
+@media (min-width: 961px) {
+  .tasks-sidebar--collapsed {
+    width: 72px;
+    padding-right: 10px;
+    padding-left: 10px;
+  }
+
+  .tasks-app--sidebar-collapsed .tasks-main {
+    margin-left: 72px;
+  }
+
+  .tasks-sidebar--collapsed .tasks-brand {
+    justify-content: center;
+    gap: 0;
+    padding: 0;
+  }
+
+  .tasks-sidebar--collapsed .tasks-brand > span:not(.tasks-brand-mark),
+  .tasks-sidebar--collapsed .sidebar-link > span:not(.invitation-count),
+  .tasks-sidebar--collapsed .sidebar-user-info,
+  .tasks-sidebar--collapsed .sidebar-collapse-toggle > span {
+    max-width: 0;
+    overflow: hidden;
+    opacity: 0;
+  }
+
+  .tasks-sidebar--collapsed .sidebar-caption {
+    max-height: 0;
+    overflow: hidden;
+    margin: 0;
+    opacity: 0;
+  }
+
+  .tasks-sidebar--collapsed .sidebar-collapse-toggle,
+  .tasks-sidebar--collapsed .sidebar-link {
+    justify-content: center;
+    gap: 0;
+    padding-right: 0;
+    padding-left: 0;
+  }
+
+  .tasks-sidebar--collapsed .sidebar-link {
+    position: relative;
+  }
+
+  .tasks-sidebar--collapsed .invitation-count {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    min-width: 16px;
+    height: 16px;
+    margin: 0;
+    padding: 0 3px;
+    font-size: 9px;
+  }
+
+  .tasks-sidebar--collapsed .sidebar-user {
+    align-items: center;
+    flex-direction: column;
+    gap: 7px;
+    padding-right: 0;
+    padding-left: 0;
+  }
+}
+
+@media (max-width: 960px) {
+  .sidebar-collapse-toggle {
+    display: none;
+  }
+}
