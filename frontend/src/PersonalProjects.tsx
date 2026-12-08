@@ -114,7 +114,7 @@ export default function PersonalProjects({
     try {
       const response = await fetch(
         `/api/projects?archived=${showArchivedProjects}&search=${encodeURIComponent(search.trim())}`,
-        { credentials: 'include' },
+        { credentials: 'include', cache: 'no-store' },
       )
       if (!response.ok) throw new Error(await getApiError(response, 'Không thể tải dự án.'))
       const result: { projects: PersonalProject[] } = await response.json()
@@ -157,8 +157,9 @@ export default function PersonalProjects({
     void fetch(
       `/api/tasks/projects/${selectedProjectId}/tasks${showArchivedTasks ? '?archived=true' : ''}`,
       {
-      credentials: 'include',
-      signal: controller.signal,
+        credentials: 'include',
+        cache: 'no-store',
+        signal: controller.signal,
       },
     )
       .then(async (response) => {
@@ -204,15 +205,19 @@ export default function PersonalProjects({
       })
       if (!response.ok) throw new Error(await getApiError(response, 'Không thể tạo dự án.'))
       const result: { project: PersonalProject } = await response.json()
+      setProjects((current) => [
+        result.project,
+        ...current.filter((project) => project.id !== result.project.id),
+      ])
       setProjectName('')
       setProjectDescription('')
       setProjectStartDate('')
       setProjectDueAt('')
       setShowArchivedProjects(false)
+      setSearch('')
       setTasks([])
-      setLoading(true)
       setError('')
-      setSelectedProjectId(result.project.id)
+      setSelectedProjectId(null)
       setReloadKey((key) => key + 1)
     } catch (createError) {
       setError(createError instanceof Error ? createError.message : 'Không thể tạo dự án.')

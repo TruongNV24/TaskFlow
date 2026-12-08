@@ -825,6 +825,7 @@ export default function MyTasks({
     try {
       const response = await fetch(`/api/tasks?${params}`, {
         credentials: 'include',
+        cache: 'no-store',
         signal,
       })
       if (!response.ok) {

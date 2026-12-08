@@ -3174,6 +3174,12 @@
   background: linear-gradient(90deg, #fff, #f7fcf9);
   box-shadow: 0 10px 24px rgb(30 41 59 / 7%);
   transform: translateY(-2px);
+  z-index: 2;
+}
+
+.task-row:focus-within,
+.task-row:has(.task-menu[open]) {
+  z-index: 2;
 }
 
 .task-row--nested {
