@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import taskflowLogo from '../../logo.png'
 import Dashboard from './Dashboard.js'
+import ChristmasEffects from './ChristmasEffects.js'
 import GroupManagement from './GroupManagement.js'
 import NotificationCenter from './NotificationCenter.js'
 import PersonalProjects from './PersonalProjects.js'
@@ -15,6 +16,17 @@ interface User {
   id: string
   email: string
   displayName: string
+}
+
+const CHRISTMAS_THEME_STORAGE_KEY = 'taskflow-christmas-theme'
+
+function loadChristmasThemeEnabled() {
+  try {
+    return window.localStorage.getItem(CHRISTMAS_THEME_STORAGE_KEY) === 'true'
+  } catch (error) {
+    console.error(getErrorMessage(error, 'Không thể tải chủ đề Giáng Sinh đã lưu.'))
+    return false
+  }
 }
 
 function getGroupRoute(pathname: string): { groupId: string; projectId?: string } | null {
@@ -549,6 +561,7 @@ export default function MyTasks({
   logoutBusy: boolean
 }) {
   const [theme, setTheme] = useState<AppTheme>('system')
+  const [christmasThemeEnabled, setChristmasThemeEnabled] = useState(loadChristmasThemeEnabled)
   const [tasks, setTasks] = useState<Task[]>([])
   const [stats, setStats] = useState<TaskStats>({
     total: 0,
@@ -640,6 +653,11 @@ export default function MyTasks({
   const updateUnreadNotificationCount = useCallback((count: number) => {
     setUnreadNotificationCount(count)
   }, [])
+
+  const handleChristmasThemeChange = (enabled: boolean) => {
+    window.localStorage.setItem(CHRISTMAS_THEME_STORAGE_KEY, String(enabled))
+    setChristmasThemeEnabled(enabled)
+  }
 
   const handleTaskSearch = (query: string) => {
     setSearch(query)
@@ -1390,7 +1408,8 @@ export default function MyTasks({
   )
 
   return (
-    <div className={`tasks-app${sidebarCollapsed ? ' tasks-app--sidebar-collapsed' : ''}${selectedNav === 'dashboard' ? ' tasks-app--dashboard' : ['tasks', 'projects', 'groups', 'notifications', 'settings'].includes(selectedNav) ? ' tasks-app--workspace' : ''}`}>
+    <div className={`tasks-app${sidebarCollapsed ? ' tasks-app--sidebar-collapsed' : ''}${selectedNav === 'dashboard' ? ' tasks-app--dashboard' : ['tasks', 'projects', 'groups', 'notifications', 'settings'].includes(selectedNav) ? ' tasks-app--workspace' : ''}${christmasThemeEnabled ? ' tasks-app--christmas' : ''}`}>
+      {christmasThemeEnabled && <ChristmasEffects />}
       {mobileNavOpen && (
         <button
           className="mobile-nav-backdrop"
@@ -1492,6 +1511,8 @@ export default function MyTasks({
           theme={theme}
           onThemeChange={setTheme}
           onUserUpdate={onUserUpdate}
+          christmasThemeEnabled={christmasThemeEnabled}
+          onChristmasThemeChange={handleChristmasThemeChange}
           searchText={search}
           onSearchTextChange={setSearch}
           unreadNotificationCount={unreadNotificationCount}
@@ -1503,6 +1524,7 @@ export default function MyTasks({
         <Dashboard
           user={user}
           unreadNotificationCount={unreadNotificationCount}
+          christmasThemeEnabled={christmasThemeEnabled}
           onOpenTasks={() => setSelectedNav('tasks')}
           onSearchTasks={handleTaskSearch}
           onOpenProjects={() => {

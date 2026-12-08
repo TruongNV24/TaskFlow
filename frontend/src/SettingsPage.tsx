@@ -63,6 +63,8 @@ export default function SettingsPage({
   user,
   theme,
   onThemeChange,
+  christmasThemeEnabled,
+  onChristmasThemeChange,
   onUserUpdate,
   searchText,
   onSearchTextChange,
@@ -74,6 +76,8 @@ export default function SettingsPage({
   user: User
   theme: AppTheme
   onThemeChange: (theme: AppTheme) => void
+  christmasThemeEnabled: boolean
+  onChristmasThemeChange: (enabled: boolean) => void
   onUserUpdate: (user: User) => void
   searchText: string
   onSearchTextChange: (value: string) => void
@@ -101,6 +105,7 @@ export default function SettingsPage({
   const [themeSaving, setThemeSaving] = useState(false)
   const [themeMessage, setThemeMessage] = useState('')
   const [themeError, setThemeError] = useState('')
+  const [christmasThemeError, setChristmasThemeError] = useState('')
   const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreference[]>([])
   const [notificationsLoading, setNotificationsLoading] = useState(true)
   const [notificationsReload, setNotificationsReload] = useState(0)
@@ -234,6 +239,19 @@ export default function SettingsPage({
       setThemeError(error instanceof Error ? error.message : 'Không thể lưu giao diện.')
     } finally {
       setThemeSaving(false)
+    }
+  }
+
+  function changeChristmasTheme(enabled: boolean) {
+    setChristmasThemeError('')
+    try {
+      onChristmasThemeChange(enabled)
+    } catch (error) {
+      setChristmasThemeError(
+        error instanceof Error
+          ? `Không thể lưu chủ đề Giáng Sinh: ${error.message}`
+          : 'Không thể lưu chủ đề Giáng Sinh.',
+      )
     }
   }
 
@@ -393,6 +411,20 @@ export default function SettingsPage({
                   <option value="dark">Tối</option>
                   <option value="system">Theo hệ thống</option>
                 </select>
+                <label className="settings-preference-row christmas-theme-setting">
+                  <span>
+                    <strong>Chủ đề Giáng Sinh</strong>
+                    <small>Bật tuyết rơi nhẹ, cây thông, đèn và thanh tiến độ kẹo gậy trên Dashboard.</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    aria-label="Bật chủ đề Giáng Sinh"
+                    checked={christmasThemeEnabled}
+                    onChange={(event) => changeChristmasTheme(event.target.checked)}
+                  />
+                </label>
+                {christmasThemeError && <p className="field-error" role="alert">{christmasThemeError}</p>}
                 {themeSaving && <p className="settings-loading" role="status">Đang lưu giao diện…</p>}
                 {themeError && <p className="field-error" role="alert">{themeError}</p>}
                 {themeMessage && <p className="field-success" role="status">{themeMessage}</p>}

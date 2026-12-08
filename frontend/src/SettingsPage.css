@@ -552,3 +552,23 @@
     color: #a2b0bd;
   }
 }
+
+.christmas-theme-setting {
+  width: 100%;
+  margin: 8px 0;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--tf-brand) 20%, var(--tf-border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--tf-brand) 5%, var(--tf-surface));
+}
+
+.christmas-theme-setting > span {
+  display: grid;
+  gap: 5px;
+}
+
+.christmas-theme-setting small {
+  color: var(--tf-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}

@@ -2617,3 +2617,60 @@ button.dashboard-stat-card:hover {
     color: #b5c2ff;
   }
 }
+
+  .dashboard-welcome > .dashboard-christmas-decoration {
+    position: absolute;
+    z-index: 3;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .dashboard-christmas-tree {
+    position: absolute;
+    right: 18px;
+    bottom: 7px;
+    font-size: 43px;
+    line-height: 1;
+    filter: drop-shadow(0 5px 7px rgb(40 73 120 / 25%));
+    transform-origin: 50% 100%;
+    animation: dashboard-christmas-tree-sway 4s ease-in-out infinite;
+  }
+
+  .tasks-app--christmas .dashboard-progress-track {
+    border: 1px solid rgb(207 73 93 / 24%);
+    background: #fff0f2;
+  }
+
+  .tasks-app--christmas .dashboard-progress-track > span {
+    background: repeating-linear-gradient(
+      45deg,
+      #d94359 0 7px,
+      #fff 7px 14px
+    );
+    box-shadow: 0 0 8px rgb(217 67 89 / 24%);
+    animation: dashboard-candy-stripe 1.6s linear infinite;
+  }
+
+  @keyframes dashboard-christmas-tree-sway {
+    0%, 100% { transform: rotate(-2deg); }
+    50% { transform: rotate(2deg); }
+  }
+
+  @keyframes dashboard-candy-stripe {
+    to { background-position: 20px 0; }
+  }
+
+  @media (max-width: 680px) {
+    .dashboard-christmas-tree {
+      right: 10px;
+      bottom: 5px;
+      font-size: 32px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dashboard-christmas-tree,
+    .tasks-app--christmas .dashboard-progress-track > span {
+      animation: none;
+    }
+  }

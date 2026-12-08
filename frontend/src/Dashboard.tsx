@@ -86,6 +86,7 @@ interface User {
 interface DashboardProps {
   user: User
   unreadNotificationCount: number
+  christmasThemeEnabled?: boolean
   onOpenTasks: () => void
   onOpenProjects: () => void
   onOpenNotifications: () => void
@@ -186,6 +187,7 @@ function getTaskTypeLabel(task: DashboardTask) {
 export default function Dashboard({
   user,
   unreadNotificationCount,
+  christmasThemeEnabled = false,
   onOpenTasks,
   onOpenProjects,
   onOpenNotifications,
@@ -315,6 +317,11 @@ export default function Dashboard({
       <div className="tasks-content dashboard-content">
         <section className="dashboard-welcome">
           <img className="dashboard-hero-image" src={dashboardBanner} alt="" />
+          {christmasThemeEnabled && (
+            <div className="dashboard-christmas-decoration" aria-hidden="true">
+              <span className="dashboard-christmas-tree">🎄</span>
+            </div>
+          )}
           <div className="dashboard-welcome-copy">
             <span className="dashboard-greeting-pill">
               <i />{overview ? getGreeting(new Date(currentTime).getHours()) : 'Chào mừng đến với TaskFlow'}

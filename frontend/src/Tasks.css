@@ -4535,3 +4535,764 @@
     padding: 0 14px;
   }
 }
+
+.tasks-app--christmas {
+  --christmas-red: #d94359;
+  --christmas-green: #19845f;
+  --christmas-snow: #dceaff;
+}
+
+.christmas-effects {
+  position: fixed;
+  z-index: 11;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.christmas-garland {
+  position: absolute;
+  top: 64px;
+  right: 0;
+  left: 252px;
+  display: flex;
+  height: 25px;
+  align-items: flex-start;
+  justify-content: space-around;
+  padding: 0 12px;
+}
+
+.christmas-garland::before {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 24px;
+  border-bottom: 2px solid #47705b;
+  border-radius: 0 0 50% 50%;
+  content: "";
+  opacity: .8;
+}
+
+.christmas-light {
+  position: relative;
+  z-index: 1;
+  width: 16px;
+  height: 23px;
+  flex: 0 0 16px;
+}
+
+.christmas-light-bulb {
+  position: absolute;
+  top: 8px;
+  left: 2px;
+  width: 12px;
+  height: 15px;
+  border: 1px solid rgb(255 255 255 / 75%);
+  border-radius: 45% 45% 50% 50%;
+  background: #ffe27a;
+  box-shadow: 0 0 9px 3px rgb(255 226 122 / 75%);
+  animation: christmas-bulb-color 2.8s steps(1, end) infinite;
+  animation-delay: -160ms;
+}
+
+.christmas-light-bulb::before {
+  position: absolute;
+  top: -4px;
+  left: 2px;
+  width: 6px;
+  height: 5px;
+  border-radius: 2px 2px 1px 1px;
+  background: #66836c;
+  content: "";
+}
+
+.christmas-light:nth-child(2) .christmas-light-bulb { animation-delay: -320ms; }
+.christmas-light:nth-child(3) .christmas-light-bulb { animation-delay: -480ms; }
+.christmas-light:nth-child(4) .christmas-light-bulb { animation-delay: -640ms; }
+.christmas-light:nth-child(5) .christmas-light-bulb { animation-delay: -800ms; }
+.christmas-light:nth-child(6) .christmas-light-bulb { animation-delay: -960ms; }
+.christmas-light:nth-child(7) .christmas-light-bulb { animation-delay: -1120ms; }
+.christmas-light:nth-child(8) .christmas-light-bulb { animation-delay: -1280ms; }
+.christmas-light:nth-child(9) .christmas-light-bulb { animation-delay: -1440ms; }
+.christmas-light:nth-child(10) .christmas-light-bulb { animation-delay: -1600ms; }
+.christmas-light:nth-child(11) .christmas-light-bulb { animation-delay: -1760ms; }
+.christmas-light:nth-child(12) .christmas-light-bulb { animation-delay: -1920ms; }
+.christmas-light:nth-child(13) .christmas-light-bulb { animation-delay: -2080ms; }
+.christmas-light:nth-child(14) .christmas-light-bulb { animation-delay: -2240ms; }
+.christmas-light:nth-child(15) .christmas-light-bulb { animation-delay: -2400ms; }
+.christmas-light:nth-child(16) .christmas-light-bulb { animation-delay: -2560ms; }
+.christmas-light:nth-child(17) .christmas-light-bulb { animation-delay: -2720ms; }
+.christmas-light:nth-child(18) .christmas-light-bulb { animation-delay: -2880ms; }
+
+.christmas-light:nth-child(2),
+.christmas-light:nth-child(17) { margin-top: 2px; }
+.christmas-light:nth-child(3),
+.christmas-light:nth-child(16) { margin-top: 4px; }
+.christmas-light:nth-child(4),
+.christmas-light:nth-child(15) { margin-top: 7px; }
+.christmas-light:nth-child(5),
+.christmas-light:nth-child(14) { margin-top: 10px; }
+.christmas-light:nth-child(6),
+.christmas-light:nth-child(13) { margin-top: 13px; }
+.christmas-light:nth-child(7),
+.christmas-light:nth-child(12) { margin-top: 15px; }
+.christmas-light:nth-child(8),
+.christmas-light:nth-child(11) { margin-top: 17px; }
+.christmas-light:nth-child(9),
+.christmas-light:nth-child(10) { margin-top: 18px; }
+
+.christmas-snowfall {
+  position: absolute;
+  inset: 0;
+}
+
+.christmas-snowflake {
+  position: absolute;
+  color: #b9d8ff;
+  line-height: 1;
+  opacity: .85;
+  text-shadow: 0 0 5px rgb(255 255 255 / 95%), 0 1px 8px rgb(92 139 201 / 45%);
+  animation: christmas-snow-fall 16s linear infinite;
+}
+
+.tasks-app--christmas .workspace-hero-heading h1::after {
+  margin-left: 9px;
+  content: "🎄";
+  font-size: .72em;
+  vertical-align: .05em;
+}
+
+.tasks-app--christmas .progress-track {
+  overflow: hidden;
+  background: #fff0f2;
+}
+
+.tasks-app--christmas .progress-track > span {
+  background: repeating-linear-gradient(45deg, #d94359 0 7px, #fff 7px 14px);
+  box-shadow: 0 0 8px rgb(217 67 89 / 24%);
+  animation: dashboard-candy-stripe 1.6s linear infinite;
+}
+
+.tasks-app--christmas .notification-unread-dot {
+  background: var(--christmas-red);
+  box-shadow: 0 0 0 4px rgb(217 67 89 / 12%);
+}
+
+.tasks-app--christmas .notification-card--unread {
+  border-color: #f0ccd2;
+}
+
+.christmas-side-tree {
+  position: fixed;
+  z-index: 0;
+  bottom: 12px;
+  width: clamp(104px, 10vw, 164px);
+  height: clamp(176px, 18vw, 286px);
+  filter: drop-shadow(0 10px 16px rgb(18 58 47 / 26%));
+  pointer-events: none;
+  animation: christmas-tree-sway 5s ease-in-out infinite;
+  transform-origin: 50% 100%;
+}
+
+.christmas-side-tree--left {
+  left: 258px;
+}
+
+.christmas-side-tree--right {
+  right: 12px;
+  animation-delay: -2.5s;
+}
+
+.christmas-tree-star {
+  position: absolute;
+  z-index: 2;
+  top: -3%;
+  left: 50%;
+  color: #ffe58b;
+  font-size: clamp(19px, 2vw, 29px);
+  line-height: 1;
+  text-shadow: 0 0 8px #fff3b0, 0 0 20px rgb(255 221 112 / 82%);
+  transform: translateX(-50%);
+  animation: christmas-star-glow 2.2s ease-in-out infinite alternate;
+}
+
+.christmas-tree-foliage {
+  position: absolute;
+  inset: 10% 0 8%;
+}
+
+.christmas-tree-tier {
+  position: absolute;
+  display: block;
+  background: linear-gradient(110deg, #0d684c, #16865d 48%, #07573f);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  filter: drop-shadow(0 4px 2px rgb(2 48 34 / 30%));
+}
+
+.christmas-tree-tier--top {
+  top: 0;
+  left: 28%;
+  width: 44%;
+  height: 39%;
+}
+
+.christmas-tree-tier--middle {
+  top: 22%;
+  left: 14%;
+  width: 72%;
+  height: 44%;
+  background: linear-gradient(110deg, #0b6047, #138057 50%, #07543d);
+}
+
+.christmas-tree-tier--bottom {
+  top: 43%;
+  left: 0;
+  width: 100%;
+  height: 49%;
+  background: linear-gradient(110deg, #09563f, #11764f 51%, #064a37);
+}
+
+.christmas-tree-trunk {
+  position: absolute;
+  bottom: 0;
+  left: 41%;
+  width: 18%;
+  height: 16%;
+  border-radius: 2px 2px 0 0;
+  background: linear-gradient(90deg, #68452e, #a16d41 50%, #603d2c);
+}
+
+.christmas-tree-bulb {
+  position: absolute;
+  z-index: 2;
+  width: 9px;
+  height: 11px;
+  border: 1px solid rgb(255 255 255 / 68%);
+  border-radius: 48% 48% 50% 50%;
+  background: #ffe27a;
+  box-shadow: 0 0 8px 3px rgb(255 226 122 / 80%);
+  animation: christmas-bulb-color 2.8s steps(1, end) infinite;
+}
+
+.christmas-tree-bulb::before {
+  position: absolute;
+  top: -3px;
+  left: 2px;
+  width: 4px;
+  height: 3px;
+  border-radius: 1px;
+  background: #c8d1b3;
+  content: "";
+}
+
+.christmas-moon {
+  position: fixed;
+  top: 112px;
+  right: 5vw;
+  display: none;
+  width: clamp(48px, 5vw, 76px);
+  aspect-ratio: 1;
+  border: 1px solid rgb(255 255 226 / 76%);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fffef0 0%, #fff2bd 54%, #e4ce8d 100%);
+  box-shadow:
+    0 0 22px 7px rgb(255 238 172 / 24%),
+    0 0 140px 35px rgb(255 235 166 / 13%),
+    0 0 260px 85px rgb(160 187 255 / 10%);
+  opacity: .48;
+}
+
+.christmas-moon-crater {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+  background: rgb(196 173 116 / 23%);
+}
+
+.christmas-moon-crater--one {
+  top: 23%;
+  left: 57%;
+  width: 17%;
+  aspect-ratio: 1;
+}
+
+.christmas-moon-crater--two {
+  top: 53%;
+  left: 27%;
+  width: 11%;
+  aspect-ratio: 1;
+}
+
+.christmas-moon-crater--three {
+  top: 66%;
+  left: 62%;
+  width: 8%;
+  aspect-ratio: 1;
+}
+
+:root[data-theme='dark'] .christmas-moon {
+  display: block;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .christmas-moon {
+    display: block;
+  }
+}
+
+.tasks-app--sidebar-collapsed .christmas-side-tree--left {
+  left: 78px;
+}
+
+.tasks-app--workspace :is(.task-workspace-heading, .group-workspace-heading, .project-workspace-header, .workspace-hero-heading)::after {
+  border-color: rgb(172 188 230 / 13%);
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .workspace-hero-heading,
+:root[data-theme='dark'] .tasks-app--workspace .task-workspace-heading,
+:root[data-theme='dark'] .tasks-app--workspace .group-workspace-heading,
+:root[data-theme='dark'] .tasks-app--workspace .project-workspace-header {
+  border: 1px solid #35435e;
+  background:
+    radial-gradient(circle at 88% 18%, rgb(129 140 248 / 12%), transparent 9rem),
+    linear-gradient(115deg, #1d293b 0%, #25324a 54%, #2c2942 100%);
+  box-shadow: 0 12px 30px rgb(0 0 0 / 15%);
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .workspace-hero-heading h1,
+:root[data-theme='dark'] .tasks-app--workspace .workspace-hero-heading .section-eyebrow,
+:root[data-theme='dark'] .tasks-app--workspace .task-workspace-heading h1,
+:root[data-theme='dark'] .tasks-app--workspace .task-workspace-heading .section-eyebrow,
+:root[data-theme='dark'] .tasks-app--workspace .group-workspace-heading h1,
+:root[data-theme='dark'] .tasks-app--workspace .group-workspace-heading .section-eyebrow,
+:root[data-theme='dark'] .tasks-app--workspace .project-workspace-header h1,
+:root[data-theme='dark'] .tasks-app--workspace .project-workspace-header .section-eyebrow {
+  color: #eef2ff;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .workspace-hero-heading .page-description,
+:root[data-theme='dark'] .tasks-app--workspace .task-workspace-heading .page-description,
+:root[data-theme='dark'] .tasks-app--workspace .group-workspace-heading .page-description,
+:root[data-theme='dark'] .tasks-app--workspace .project-workspace-header .page-description,
+:root[data-theme='dark'] .tasks-app--workspace .project-workspace-header .group-card-meta {
+  color: #b7c3dc;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .workspace-hero-icon {
+  border-color: #465371;
+  background: linear-gradient(145deg, #303c59, #34314f);
+  box-shadow: 0 10px 22px rgb(0 0 0 / 20%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .tasks-app--workspace .workspace-hero-heading,
+  :root:not([data-theme]) .tasks-app--workspace .task-workspace-heading,
+  :root:not([data-theme]) .tasks-app--workspace .group-workspace-heading,
+  :root:not([data-theme]) .tasks-app--workspace .project-workspace-header {
+    border: 1px solid #35435e;
+    background:
+      radial-gradient(circle at 88% 18%, rgb(129 140 248 / 12%), transparent 9rem),
+      linear-gradient(115deg, #1d293b 0%, #25324a 54%, #2c2942 100%);
+    box-shadow: 0 12px 30px rgb(0 0 0 / 15%);
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .workspace-hero-heading h1,
+  :root:not([data-theme]) .tasks-app--workspace .workspace-hero-heading .section-eyebrow,
+  :root:not([data-theme]) .tasks-app--workspace .task-workspace-heading h1,
+  :root:not([data-theme]) .tasks-app--workspace .task-workspace-heading .section-eyebrow,
+  :root:not([data-theme]) .tasks-app--workspace .group-workspace-heading h1,
+  :root:not([data-theme]) .tasks-app--workspace .group-workspace-heading .section-eyebrow,
+  :root:not([data-theme]) .tasks-app--workspace .project-workspace-header h1,
+  :root:not([data-theme]) .tasks-app--workspace .project-workspace-header .section-eyebrow {
+    color: #eef2ff;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .workspace-hero-heading .page-description,
+  :root:not([data-theme]) .tasks-app--workspace .task-workspace-heading .page-description,
+  :root:not([data-theme]) .tasks-app--workspace .group-workspace-heading .page-description,
+  :root:not([data-theme]) .tasks-app--workspace .project-workspace-header .page-description,
+  :root:not([data-theme]) .tasks-app--workspace .project-workspace-header .group-card-meta {
+    color: #b7c3dc;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .workspace-hero-icon {
+    border-color: #465371;
+    background: linear-gradient(145deg, #303c59, #34314f);
+    box-shadow: 0 10px 22px rgb(0 0 0 / 20%);
+  }
+}
+
+@keyframes christmas-bulb-color {
+  0%, 100% {
+    background: #ffe27a;
+    box-shadow: 0 0 9px 3px rgb(255 226 122 / 80%);
+  }
+  25% {
+    background: #ff5b73;
+    box-shadow: 0 0 10px 4px rgb(255 91 115 / 78%);
+  }
+  50% {
+    background: #65e1bd;
+    box-shadow: 0 0 10px 4px rgb(101 225 189 / 78%);
+  }
+  75% {
+    background: #83a0ff;
+    box-shadow: 0 0 10px 4px rgb(131 160 255 / 82%);
+  }
+}
+
+@keyframes christmas-snow-fall {
+  from { transform: translate3d(-12px, -28vh, 0) rotate(0deg); }
+  50% { transform: translate3d(20px, 42vh, 0) rotate(180deg); }
+  to { transform: translate3d(-8px, 112vh, 0) rotate(360deg); }
+}
+
+@keyframes christmas-tree-sway {
+  0%, 100% { transform: rotate(-1.2deg); }
+  50% { transform: rotate(1.2deg); }
+}
+
+@keyframes christmas-star-glow {
+  from { opacity: .72; filter: brightness(.9); }
+  to { opacity: 1; filter: brightness(1.3); }
+}
+
+@media (min-width: 961px) {
+  .tasks-app--sidebar-collapsed .christmas-garland {
+    left: 72px;
+  }
+}
+
+@media (max-width: 960px) {
+  .christmas-garland {
+    left: 0;
+  }
+
+  .christmas-side-tree--left {
+    left: 8px;
+  }
+}
+
+@media (max-width: 680px) {
+  .christmas-garland {
+    top: 58px;
+    height: 21px;
+    padding-right: 5px;
+    padding-left: 5px;
+  }
+
+  .christmas-garland::before {
+    height: 19px;
+  }
+
+  .christmas-light {
+    transform: scale(.8);
+    transform-origin: top center;
+  }
+
+  .christmas-side-tree {
+    bottom: 8px;
+    width: 88px;
+    height: 154px;
+    opacity: .72;
+  }
+
+  .christmas-side-tree--left {
+    left: 4px;
+  }
+
+  .christmas-side-tree--right {
+    right: 4px;
+  }
+
+  .christmas-tree-bulb {
+    width: 7px;
+    height: 9px;
+  }
+
+  .christmas-moon {
+    top: 78px;
+    right: 16px;
+  }
+
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .christmas-light-bulb,
+  .christmas-tree-bulb,
+  .christmas-snowflake,
+  .christmas-side-tree,
+  .christmas-tree-star,
+  .tasks-app--christmas .progress-track > span {
+    animation: none;
+  }
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .task-stats {
+  border-color: #344250;
+  background: linear-gradient(135deg, #17232e, #1d2935 50%, #20283a);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 18%);
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .stat-item,
+:root[data-theme='dark'] .tasks-app--workspace .stat-item--total,
+:root[data-theme='dark'] .tasks-app--workspace .stat-item--todo,
+:root[data-theme='dark'] .tasks-app--workspace .stat-item--progress,
+:root[data-theme='dark'] .tasks-app--workspace .stat-item--done {
+  border-color: #344250;
+  background: linear-gradient(145deg, #202c3b, #222c3b);
+  box-shadow: 0 7px 18px rgb(0 0 0 / 14%);
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .stat-item div span,
+:root[data-theme='dark'] .tasks-app--workspace .result-count {
+  color: #a2b0bd;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .stat-item strong {
+  color: #e6edf3;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .stat-marker {
+  border-color: #405064;
+  background: linear-gradient(145deg, #2b394b, #30374e);
+  box-shadow: 0 7px 15px rgb(0 0 0 / 20%);
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .task-panel {
+  border-color: #344250;
+  background: #17232e;
+  box-shadow: 0 12px 34px rgb(0 0 0 / 18%);
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .task-toolbar,
+:root[data-theme='dark'] .tasks-app--workspace .filter-toolbar {
+  border-color: #344250;
+  background: #1a2633;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .view-tab {
+  color: #a2b0bd;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .view-tab:hover,
+:root[data-theme='dark'] .tasks-app--workspace .view-tab--active {
+  color: #b7c5ff;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .view-tab--active::after {
+  background: linear-gradient(90deg, #8295ff, #65c9e8);
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .search-field {
+  border-color: #405264;
+  background: #15212c;
+  color: #a2b0bd;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .search-field input,
+:root[data-theme='dark'] .tasks-app--workspace .filter-controls select {
+  border-color: #405264;
+  background: #15212c;
+  color: #e6edf3;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .task-list {
+  background: #131e29;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .task-row {
+  border-color: #344250;
+  background: #1d2935;
+  box-shadow: 0 5px 16px rgb(0 0 0 / 14%);
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .task-row:hover {
+  border-color: #46577a;
+  background: linear-gradient(90deg, #222f40, #263044);
+  box-shadow: 0 10px 24px rgb(0 0 0 / 22%);
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .task-title-button strong {
+  color: #e6edf3;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .task-title-button > span:not(.task-labels),
+:root[data-theme='dark'] .tasks-app--workspace .task-title-button > span.task-timing,
+:root[data-theme='dark'] .tasks-app--workspace .task-timing > span,
+:root[data-theme='dark'] .tasks-app--workspace .status-badge,
+:root[data-theme='dark'] .tasks-app--workspace .priority-badge,
+:root[data-theme='dark'] .tasks-app--workspace .no-due {
+  color: #a2b0bd;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .task-title-button:hover strong {
+  color: #b7c5ff;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .task-row--completed .task-title-button strong {
+  color: #8997a8;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .task-status-action {
+  border-color: #405264;
+  background: #253342;
+  color: #d3deeb;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .task-status-action:hover:not(:disabled) {
+  border-color: #6478a3;
+  background: #2b3a4d;
+  color: #dce5ff;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .temporal-badge--upcoming {
+  background: #29334b;
+  color: #b7c5ff;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .temporal-badge--overdue {
+  background: #482b35;
+  color: #ffabb7;
+}
+
+:root[data-theme='dark'] .tasks-app--workspace .temporal-badge--on-time {
+  background: #1f3b35;
+  color: #8de0bc;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .tasks-app--workspace .task-stats {
+    border-color: #344250;
+    background: linear-gradient(135deg, #17232e, #1d2935 50%, #20283a);
+    box-shadow: 0 10px 28px rgb(0 0 0 / 18%);
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .stat-item,
+  :root:not([data-theme]) .tasks-app--workspace .stat-item--total,
+  :root:not([data-theme]) .tasks-app--workspace .stat-item--todo,
+  :root:not([data-theme]) .tasks-app--workspace .stat-item--progress,
+  :root:not([data-theme]) .tasks-app--workspace .stat-item--done {
+    border-color: #344250;
+    background: linear-gradient(145deg, #202c3b, #222c3b);
+    box-shadow: 0 7px 18px rgb(0 0 0 / 14%);
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .stat-item div span,
+  :root:not([data-theme]) .tasks-app--workspace .result-count {
+    color: #a2b0bd;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .stat-item strong {
+    color: #e6edf3;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .stat-marker {
+    border-color: #405064;
+    background: linear-gradient(145deg, #2b394b, #30374e);
+    box-shadow: 0 7px 15px rgb(0 0 0 / 20%);
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .task-panel {
+    border-color: #344250;
+    background: #17232e;
+    box-shadow: 0 12px 34px rgb(0 0 0 / 18%);
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .task-toolbar,
+  :root:not([data-theme]) .tasks-app--workspace .filter-toolbar {
+    border-color: #344250;
+    background: #1a2633;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .view-tab {
+    color: #a2b0bd;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .view-tab:hover,
+  :root:not([data-theme]) .tasks-app--workspace .view-tab--active {
+    color: #b7c5ff;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .view-tab--active::after {
+    background: linear-gradient(90deg, #8295ff, #65c9e8);
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .search-field {
+    border-color: #405264;
+    background: #15212c;
+    color: #a2b0bd;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .search-field input,
+  :root:not([data-theme]) .tasks-app--workspace .filter-controls select {
+    border-color: #405264;
+    background: #15212c;
+    color: #e6edf3;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .task-list {
+    background: #131e29;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .task-row {
+    border-color: #344250;
+    background: #1d2935;
+    box-shadow: 0 5px 16px rgb(0 0 0 / 14%);
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .task-row:hover {
+    border-color: #46577a;
+    background: linear-gradient(90deg, #222f40, #263044);
+    box-shadow: 0 10px 24px rgb(0 0 0 / 22%);
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .task-title-button strong {
+    color: #e6edf3;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .task-title-button > span:not(.task-labels),
+  :root:not([data-theme]) .tasks-app--workspace .task-title-button > span.task-timing,
+  :root:not([data-theme]) .tasks-app--workspace .task-timing > span,
+  :root:not([data-theme]) .tasks-app--workspace .status-badge,
+  :root:not([data-theme]) .tasks-app--workspace .priority-badge,
+  :root:not([data-theme]) .tasks-app--workspace .no-due {
+    color: #a2b0bd;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .task-title-button:hover strong {
+    color: #b7c5ff;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .task-row--completed .task-title-button strong {
+    color: #8997a8;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .task-status-action {
+    border-color: #405264;
+    background: #253342;
+    color: #d3deeb;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .task-status-action:hover:not(:disabled) {
+    border-color: #6478a3;
+    background: #2b3a4d;
+    color: #dce5ff;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .temporal-badge--upcoming {
+    background: #29334b;
+    color: #b7c5ff;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .temporal-badge--overdue {
+    background: #482b35;
+    color: #ffabb7;
+  }
+
+  :root:not([data-theme]) .tasks-app--workspace .temporal-badge--on-time {
+    background: #1f3b35;
+    color: #8de0bc;
+  }
+}
