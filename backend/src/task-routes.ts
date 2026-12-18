@@ -229,10 +229,54 @@ export interface PersonalTaskAgentRecord {
   id: string
   title: string
   description: string | null
+  status: TaskStatus
   due_at: Date | string | null
   priority: TaskPriority
   updated_at: Date | string
   start_date?: Date | string | null
+  child_count: number
+}
+
+export type PersonalTaskDeleteFilter =
+  | 'overdue'
+  | 'completed'
+  | 'not_started'
+  | 'priority_low'
+
+function personalTaskDeleteFilterSql(filter: PersonalTaskDeleteFilter): string {
+  switch (filter) {
+    case 'overdue':
+      return `task.status NOT IN ('done', 'cancelled')
+        AND task.due_at < now()`
+    case 'completed':
+      return `task.status = 'done'`
+    case 'not_started':
+      return `task.status = 'todo'`
+    case 'priority_low':
+      return `task.priority = 'low'`
+  }
+}
+
+export async function findPersonalTasksForAgentByFilter(
+  pool: Pool,
+  ownerId: string,
+  filter: PersonalTaskDeleteFilter,
+): Promise<PersonalTaskAgentRecord[]> {
+  const result = await pool.query<PersonalTaskAgentRecord>(
+    `SELECT task.id, task.title, task.description, task.status, task.due_at,
+       task.priority, task.updated_at::text AS updated_at, task.start_date,
+       (SELECT count(*)::integer FROM tasks child
+        WHERE child.parent_task_id = task.id
+          AND child.archived_at IS NULL) AS child_count
+     FROM tasks task
+     WHERE task.owner_user_id = $1
+       AND task.project_id IS NULL AND task.group_id IS NULL
+       AND task.archived_at IS NULL
+       AND ${personalTaskDeleteFilterSql(filter)}
+     ORDER BY task.created_at, task.id`,
+    [ownerId],
+  )
+  return result.rows
 }
 
 export type PersonalTaskAgentChanges = Pick<
@@ -247,8 +291,11 @@ export async function findPersonalTasksForAgent(
 ): Promise<PersonalTaskAgentRecord[]> {
   if (uuidPattern.test(target)) {
     const result = await pool.query<PersonalTaskAgentRecord>(
-      `SELECT id, title, description, due_at, priority,
-         updated_at::text AS updated_at, start_date
+      `SELECT id, title, description, status, due_at, priority,
+         updated_at::text AS updated_at, start_date,
+         (SELECT count(*)::integer FROM tasks child
+          WHERE child.parent_task_id = tasks.id
+            AND child.archived_at IS NULL) AS child_count
        FROM tasks
        WHERE id = $1 AND owner_user_id = $2
          AND project_id IS NULL AND group_id IS NULL
@@ -258,8 +305,11 @@ export async function findPersonalTasksForAgent(
     return result.rows
   }
   const result = await pool.query<PersonalTaskAgentRecord>(
-    `SELECT id, title, description, due_at, priority,
-       updated_at::text AS updated_at, start_date
+    `SELECT id, title, description, status, due_at, priority,
+       updated_at::text AS updated_at, start_date,
+       (SELECT count(*)::integer FROM tasks child
+        WHERE child.parent_task_id = tasks.id
+          AND child.archived_at IS NULL) AS child_count
      FROM tasks
      WHERE lower(title) = lower($1) AND owner_user_id = $2
        AND project_id IS NULL AND group_id IS NULL
@@ -269,6 +319,293 @@ export async function findPersonalTasksForAgent(
     [target, ownerId],
   )
   return result.rows
+}
+
+export async function findPersonalTaskForAgentById(
+  pool: Pool,
+  ownerId: string,
+  taskId: string,
+): Promise<PersonalTaskAgentRecord[]> {
+  const result = await pool.query<PersonalTaskAgentRecord>(
+    `SELECT id, title, description, status, due_at, priority,
+       updated_at::text AS updated_at, start_date,
+       (SELECT count(*)::integer FROM tasks child
+        WHERE child.parent_task_id = tasks.id
+          AND child.archived_at IS NULL) AS child_count
+     FROM tasks
+     WHERE id::text = $1 AND owner_user_id = $2
+       AND project_id IS NULL AND group_id IS NULL
+       AND archived_at IS NULL`,
+    [taskId, ownerId],
+  )
+  return result.rows
+}
+
+export async function findMostRecentPersonalTaskForAgent(
+  pool: Pool,
+  ownerId: string,
+): Promise<PersonalTaskAgentRecord[]> {
+  const result = await pool.query<PersonalTaskAgentRecord>(
+    `SELECT id, title, description, status, due_at, priority,
+       updated_at::text AS updated_at, start_date,
+       (SELECT count(*)::integer FROM tasks child
+        WHERE child.parent_task_id = tasks.id
+          AND child.archived_at IS NULL) AS child_count
+     FROM tasks
+     WHERE owner_user_id = $1
+       AND project_id IS NULL AND group_id IS NULL
+       AND archived_at IS NULL
+     ORDER BY created_at DESC, id DESC
+     LIMIT 1`,
+    [ownerId],
+  )
+  return result.rows
+}
+
+async function archiveTaskTree(
+  pool: Pool,
+  ownerId: string,
+  taskId: string,
+  options: {
+    personalOnly?: boolean
+    expectedUpdatedAt?: Date | string
+    expectedChildCount?: number
+  } = {},
+): Promise<Array<{ id: string }>> {
+  const values: unknown[] = [taskId, ownerId]
+  const personalScope = options.personalOnly ? 'AND project_id IS NULL' : ''
+  let versionGuard = ''
+  if (options.expectedUpdatedAt !== undefined) {
+    values.push(options.expectedUpdatedAt)
+    versionGuard = `AND updated_at = $${values.length}::timestamptz`
+  }
+  let childCountGuard = ''
+  if (options.expectedChildCount !== undefined) {
+    values.push(options.expectedChildCount)
+    childCountGuard = `AND (
+      SELECT count(*)::integer FROM tasks child
+      WHERE child.parent_task_id = tasks.id AND child.archived_at IS NULL
+    ) = $${values.length}::integer`
+  }
+  const personalTreeGuard = options.personalOnly
+    ? `AND NOT EXISTS (
+        SELECT 1 FROM task_tree scoped_task
+        WHERE scoped_task.owner_user_id <> $2
+          OR scoped_task.project_id IS NOT NULL
+          OR scoped_task.group_id IS NOT NULL
+      )`
+    : ''
+  const result = await pool.query<{ id: string }>(
+    `WITH RECURSIVE task_tree(id, owner_user_id, project_id, group_id) AS (
+       SELECT id, owner_user_id, project_id, group_id FROM tasks
+       WHERE id = $1 AND owner_user_id = $2
+         AND group_id IS NULL ${personalScope}
+         AND archived_at IS NULL ${versionGuard} ${childCountGuard}
+       UNION ALL
+       SELECT child.id, child.owner_user_id, child.project_id, child.group_id
+       FROM tasks child
+       JOIN task_tree parent ON child.parent_task_id = parent.id
+       WHERE child.archived_at IS NULL
+     )
+     UPDATE tasks task
+     SET archived_at = now(), updated_at = now()
+     WHERE task.id IN (SELECT id FROM task_tree)
+       ${personalTreeGuard}
+     RETURNING task.id`,
+    values,
+  )
+  return result.rows
+}
+
+export async function archivePersonalTaskForAgent(
+  pool: Pool,
+  ownerId: string,
+  task: Pick<PersonalTaskAgentRecord, 'id' | 'updated_at' | 'child_count'>,
+): Promise<{
+  archivedTaskIds?: string[]
+  status: number
+  error?: 'task_not_found' | 'task_changed'
+  message?: string
+}> {
+  const archivedTaskRows = await archiveTaskTree(pool, ownerId, task.id, {
+    personalOnly: true,
+    expectedUpdatedAt: task.updated_at,
+    expectedChildCount: task.child_count,
+  })
+  if (archivedTaskRows.length > 0) {
+    return {
+      archivedTaskIds: archivedTaskRows.map(({ id }) => id),
+      status: 200,
+    }
+  }
+
+  const current = await pool.query<{
+    updated_at: Date | string
+    child_count: number
+  }>(
+    `SELECT updated_at::text AS updated_at,
+       (SELECT count(*)::integer FROM tasks child
+        WHERE child.parent_task_id = tasks.id
+          AND child.archived_at IS NULL) AS child_count
+     FROM tasks
+     WHERE id = $1 AND owner_user_id = $2
+       AND project_id IS NULL AND group_id IS NULL
+       AND archived_at IS NULL`,
+    [task.id, ownerId],
+  )
+  const currentTask = current.rows[0]
+  if (!currentTask) {
+    return {
+      status: 404,
+      error: 'task_not_found',
+      message: 'Không tìm thấy công việc cá nhân đang hoạt động.',
+    }
+  }
+  return {
+    status: 409,
+    error: 'task_changed',
+    message:
+      'Công việc đã được thay đổi sau khi xem trước. Hãy chuẩn bị bản xem trước mới.',
+  }
+}
+
+export async function archivePersonalTasksForAgent(
+  pool: Pool,
+  ownerId: string,
+  filter: PersonalTaskDeleteFilter,
+  expectedMatches: PersonalTaskAgentRecord[],
+  selectedTasks: PersonalTaskAgentRecord[],
+): Promise<{
+  archivedTaskIds?: string[]
+  status: number
+  error?: 'task_changed'
+  message?: string
+}> {
+  if (
+    expectedMatches.length === 0 ||
+    selectedTasks.length === 0 ||
+    new Set(selectedTasks.map(({ id }) => id)).size !== selectedTasks.length
+  ) {
+    return {
+      status: 400,
+      error: 'task_changed',
+      message: 'Chọn ít nhất một công việc hợp lệ để xem trước thao tác xóa.',
+    }
+  }
+
+  const expectedIds = expectedMatches.map(({ id }) => id)
+  const expectedUpdatedAt = expectedMatches.map(({ updated_at }) => updated_at)
+  const expectedStatuses = expectedMatches.map(({ status }) => status)
+  const expectedDueAt = expectedMatches.map(({ due_at }) => due_at)
+  const expectedPriorities = expectedMatches.map(({ priority }) => priority)
+  const expectedChildCounts = expectedMatches.map(({ child_count }) => child_count)
+  const selectedIds = selectedTasks.map(({ id }) => id)
+  const selectedUpdatedAt = selectedTasks.map(({ updated_at }) => updated_at)
+  const selectedChildCounts = selectedTasks.map(({ child_count }) => child_count)
+
+  const result = await pool.query<{ id: string }>(
+    `WITH RECURSIVE
+     expected_matches(id, updated_at, status, due_at, priority, child_count) AS (
+       SELECT * FROM unnest(
+         $1::uuid[], $2::timestamptz[], $3::text[],
+         $4::timestamptz[], $5::text[], $6::integer[]
+       )
+     ),
+     current_matches AS (
+       SELECT task.id, task.updated_at, task.status::text AS status, task.due_at,
+         task.priority::text AS priority,
+         (SELECT count(*)::integer FROM tasks child
+          WHERE child.parent_task_id = task.id
+            AND child.archived_at IS NULL) AS child_count
+       FROM tasks task
+       WHERE task.owner_user_id = $7
+         AND task.project_id IS NULL AND task.group_id IS NULL
+         AND task.archived_at IS NULL
+         AND ${personalTaskDeleteFilterSql(filter)}
+     ),
+     selected_roots(id, updated_at, child_count) AS (
+       SELECT * FROM unnest($8::uuid[], $9::timestamptz[], $10::integer[])
+     ),
+     root_rows AS (
+       SELECT task.id, task.owner_user_id, task.project_id, task.group_id
+       FROM tasks task
+       JOIN selected_roots selected ON selected.id = task.id
+       WHERE task.owner_user_id = $7
+         AND task.project_id IS NULL AND task.group_id IS NULL
+         AND task.archived_at IS NULL
+         AND task.updated_at = selected.updated_at
+         AND (SELECT count(*)::integer FROM tasks child
+              WHERE child.parent_task_id = task.id
+                AND child.archived_at IS NULL) = selected.child_count
+     ),
+     valid_snapshot AS (
+       SELECT
+         NOT EXISTS (
+           SELECT id, updated_at, status, due_at, priority, child_count
+           FROM expected_matches
+           EXCEPT
+           SELECT id, updated_at, status, due_at, priority, child_count
+           FROM current_matches
+         )
+         AND NOT EXISTS (
+           SELECT id, updated_at, status, due_at, priority, child_count
+           FROM current_matches
+           EXCEPT
+           SELECT id, updated_at, status, due_at, priority, child_count
+           FROM expected_matches
+         )
+         AND (SELECT count(*) FROM root_rows) = cardinality($8::uuid[])
+         AS matches
+     ),
+     task_tree(id, owner_user_id, project_id, group_id) AS (
+       SELECT id, owner_user_id, project_id, group_id FROM root_rows
+       UNION
+       SELECT child.id, child.owner_user_id, child.project_id, child.group_id
+       FROM tasks child
+       JOIN task_tree parent ON child.parent_task_id = parent.id
+       WHERE child.archived_at IS NULL
+     )
+     UPDATE tasks task
+     SET archived_at = now(), updated_at = now()
+     WHERE task.id IN (SELECT id FROM task_tree)
+       AND (SELECT matches FROM valid_snapshot)
+       AND NOT EXISTS (
+         SELECT 1 FROM task_tree scoped_task
+         WHERE scoped_task.owner_user_id <> $7
+           OR scoped_task.project_id IS NOT NULL
+           OR scoped_task.group_id IS NOT NULL
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM selected_roots selected
+         WHERE selected.id = task.id
+           AND task.updated_at IS DISTINCT FROM selected.updated_at
+       )
+     RETURNING task.id`,
+    [
+      expectedIds,
+      expectedUpdatedAt,
+      expectedStatuses,
+      expectedDueAt,
+      expectedPriorities,
+      expectedChildCounts,
+      ownerId,
+      selectedIds,
+      selectedUpdatedAt,
+      selectedChildCounts,
+    ],
+  )
+  if (result.rows.length === 0) {
+    return {
+      status: 409,
+      error: 'task_changed',
+      message:
+        'Danh sách hoặc công việc đã thay đổi sau khi xem trước. Hãy tải lại kết quả và chọn lại.',
+    }
+  }
+  return {
+    archivedTaskIds: result.rows.map(({ id }) => id),
+    status: 200,
+  }
 }
 
 export async function updatePersonalTaskForAgent(
@@ -292,8 +629,11 @@ export async function updatePersonalTaskForAgent(
     }
   }
   const current = await pool.query<PersonalTaskAgentRecord>(
-    `SELECT id, title, description, due_at, priority,
-       updated_at::text AS updated_at, start_date
+    `SELECT id, title, description, status, due_at, priority,
+       updated_at::text AS updated_at, start_date,
+       (SELECT count(*)::integer FROM tasks child
+        WHERE child.parent_task_id = tasks.id
+          AND child.archived_at IS NULL) AS child_count
      FROM tasks
      WHERE id = $1 AND owner_user_id = $2
        AND project_id IS NULL AND group_id IS NULL
@@ -1526,24 +1866,8 @@ export function createTaskRouter(
         })
         return
       }
-      const result = await pool.query(
-        `WITH RECURSIVE task_tree(id) AS (
-           SELECT id FROM tasks
-           WHERE id = $1 AND owner_user_id = $2
-             AND group_id IS NULL AND archived_at IS NULL
-           UNION ALL
-           SELECT child.id
-           FROM tasks child
-           JOIN task_tree parent ON child.parent_task_id = parent.id
-           WHERE child.archived_at IS NULL
-         )
-         UPDATE tasks task
-         SET archived_at = now(), updated_at = now()
-         WHERE task.id IN (SELECT id FROM task_tree)
-         RETURNING task.id`,
-        [taskId, ownerId],
-      )
-      if (!result.rows[0]) {
+      const archivedTaskRows = await archiveTaskTree(pool, ownerId, taskId)
+      if (archivedTaskRows.length === 0) {
         response.status(404).json({
           error: 'task_not_found',
           message: 'Không tìm thấy công việc.',

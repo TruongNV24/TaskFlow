@@ -32,6 +32,7 @@ interface TestServer {
   completions: AiChatRequest[]
   taskInsertCount: number
   personalTaskUpdateCount: number
+  personalTaskArchiveCount: number
   otherCookie: string
   setPersonalTasks(tasks: PersonalTaskFixture[]): void
   setQueryFailure(value: boolean): void
@@ -48,6 +49,10 @@ interface PersonalTaskFixture {
   start_date: string | null
   owner_user_id: string
   status: string
+  project_id?: string | null
+  group_id?: string | null
+  archived_at?: string | null
+  child_count?: number
 }
 
 async function startTestServer(
@@ -57,6 +62,7 @@ async function startTestServer(
   const completions: AiChatRequest[] = []
   let taskInsertCount = 0
   let personalTaskUpdateCount = 0
+  let personalTaskArchiveCount = 0
   let queryFailure = false
   let personalTasks: PersonalTaskFixture[] = []
   const pool = {
@@ -88,6 +94,112 @@ async function startTestServer(
           rowCount: 1,
         }
       }
+      if (
+        text.includes('expected_matches') &&
+        text.includes('WITH RECURSIVE') &&
+        text.includes('UPDATE tasks task')
+      ) {
+        const expectedIds = values[0] as string[]
+        const expectedUpdatedAt = values[1] as Array<string | Date>
+        const expectedStatuses = values[2] as string[]
+        const expectedDueAt = values[3] as Array<string | null>
+        const expectedPriorities = values[4] as string[]
+        const expectedChildCounts = values[5] as number[]
+        const ownerId = values[6]
+        const selectedIds = values[7] as string[]
+        const selectedUpdatedAt = values[8] as Array<string | Date>
+        const selectedChildCounts = values[9] as number[]
+        const matchesFilter = (task: PersonalTaskFixture) => {
+          if (text.includes("task.status NOT IN ('done', 'cancelled')")) {
+            return (
+              task.status !== 'done' &&
+              task.status !== 'cancelled' &&
+              task.due_at !== null &&
+              Date.parse(task.due_at) < Date.now()
+            )
+          }
+          if (text.includes("task.status = 'done'")) {
+            return task.status === 'done'
+          }
+          if (text.includes("task.status = 'todo'")) {
+            return task.status === 'todo'
+          }
+          return text.includes("task.priority = 'low'") && task.priority === 'low'
+        }
+        const currentMatches = personalTasks.filter(
+          (task) =>
+            task.owner_user_id === ownerId &&
+            task.project_id == null &&
+            task.group_id == null &&
+            task.archived_at == null &&
+            matchesFilter(task),
+        )
+        const iso = (value: string | Date | null) =>
+          value === null
+            ? null
+            : new Date(value).toISOString()
+        const snapshotsMatch =
+          currentMatches.length === expectedIds.length &&
+          currentMatches.every((task) => {
+            const index = expectedIds.indexOf(task.id)
+            return (
+              index >= 0 &&
+              iso(task.updated_at) === iso(expectedUpdatedAt[index]) &&
+              task.status === expectedStatuses[index] &&
+              iso(task.due_at) === iso(expectedDueAt[index] ?? null) &&
+              task.priority === expectedPriorities[index] &&
+              (task.child_count ?? 0) === expectedChildCounts[index]
+            )
+          })
+        const selectedTasks = selectedIds.map((id) =>
+          personalTasks.find((task) => task.id === id),
+        )
+        const selectionIsCurrent =
+          selectedTasks.every(
+            (task, index) =>
+              task !== undefined &&
+              task.owner_user_id === ownerId &&
+              task.project_id == null &&
+              task.group_id == null &&
+              task.archived_at == null &&
+              iso(task.updated_at) === iso(selectedUpdatedAt[index]) &&
+              (task.child_count ?? 0) === selectedChildCounts[index],
+          )
+        if (!snapshotsMatch || !selectionIsCurrent || selectedIds.length === 0) {
+          return { rows: [], rowCount: 0 }
+        }
+        const archivedAt = new Date().toISOString()
+        for (const task of selectedTasks) {
+          if (task) {
+            task.archived_at = archivedAt
+            personalTaskArchiveCount += 1
+          }
+        }
+        return {
+          rows: selectedIds.map((id) => ({ id })),
+          rowCount: selectedIds.length,
+        }
+      }
+      if (
+        text.includes('WITH RECURSIVE task_tree') &&
+        text.includes('UPDATE tasks task') &&
+        text.includes('archived_at = now()')
+      ) {
+        const task = personalTasks.find(
+          (item) =>
+            item.id === values[0] &&
+            item.owner_user_id === values[1] &&
+            item.updated_at === values[2] &&
+            item.project_id == null &&
+            item.group_id == null &&
+            item.archived_at == null &&
+            (item.child_count ?? 0) === values[3],
+        )
+        if (!task) return { rows: [], rowCount: 0 }
+        personalTaskArchiveCount += 1
+        task.archived_at = new Date().toISOString()
+        return { rows: [{ id: task.id }], rowCount: 1 }
+      }
       if (text.includes('UPDATE tasks') && text.includes('owner_user_id')) {
         personalTaskUpdateCount += 1
         const task = personalTasks.find(
@@ -116,6 +228,37 @@ async function startTestServer(
         }
       }
       if (
+        text.includes('ORDER BY task.created_at, task.id') &&
+        text.includes('task.owner_user_id = $1')
+      ) {
+        const filterMatches = (task: PersonalTaskFixture) => {
+          if (text.includes("task.status NOT IN ('done', 'cancelled')")) {
+            return (
+              task.status !== 'done' &&
+              task.status !== 'cancelled' &&
+              task.due_at !== null &&
+              Date.parse(task.due_at) < Date.now()
+            )
+          }
+          if (text.includes("task.status = 'done'")) {
+            return task.status === 'done'
+          }
+          if (text.includes("task.status = 'todo'")) {
+            return task.status === 'todo'
+          }
+          return text.includes("task.priority = 'low'") && task.priority === 'low'
+        }
+        const rows = personalTasks.filter(
+          (task) =>
+            task.owner_user_id === values[0] &&
+            task.project_id == null &&
+            task.group_id == null &&
+            task.archived_at == null &&
+            filterMatches(task),
+        )
+        return { rows, rowCount: rows.length }
+      }
+      if (
         text.includes('FROM tasks') &&
         text.includes('lower(title) = lower($1)')
       ) {
@@ -123,10 +266,42 @@ async function startTestServer(
           rows: personalTasks.filter(
             (task) =>
               task.owner_user_id === values[1] &&
+              task.project_id == null &&
+              task.group_id == null &&
+              task.archived_at == null &&
               task.title.toLocaleLowerCase() ===
                 String(values[0]).toLocaleLowerCase(),
           ).slice(0, 6),
           rowCount: personalTasks.length,
+        }
+      }
+      if (text.includes('id::text = $1')) {
+        return {
+          rows: personalTasks.filter(
+            (task) =>
+              task.id === values[0] &&
+              task.owner_user_id === values[1] &&
+              task.project_id == null &&
+              task.group_id == null &&
+              task.archived_at == null,
+          ),
+          rowCount: 1,
+        }
+      }
+      if (text.includes('ORDER BY created_at DESC, id DESC')) {
+        return {
+          rows: personalTasks
+            .filter(
+              (task) =>
+                task.owner_user_id === values[0] &&
+                task.project_id == null &&
+                task.group_id == null &&
+                task.archived_at == null,
+            )
+            .slice()
+            .reverse()
+            .slice(0, 1),
+          rowCount: 1,
         }
       }
       if (
@@ -136,7 +311,11 @@ async function startTestServer(
         return {
           rows: personalTasks.filter(
             (task) =>
-              task.id === values[0] && task.owner_user_id === values[1],
+              task.id === values[0] &&
+              task.owner_user_id === values[1] &&
+              task.project_id == null &&
+              task.group_id == null &&
+              task.archived_at == null,
           ),
           rowCount: 1,
         }
@@ -311,6 +490,9 @@ async function startTestServer(
     get personalTaskUpdateCount() {
       return personalTaskUpdateCount
     },
+    get personalTaskArchiveCount() {
+      return personalTaskArchiveCount
+    },
     otherCookie,
     setPersonalTasks(tasks) {
       personalTasks = tasks.map((task) => ({ ...task }))
@@ -353,6 +535,18 @@ async function postAi(
   })
 }
 
+async function prepareSelectedPersonalTasks(
+  server: TestServer,
+  selectionToken: string,
+  selectedTaskIds: string[],
+) {
+  return postAi(server, 'prepare', {
+    message: 'Prepare selected tasks for deletion.',
+    pendingActionToken: selectionToken,
+    selectedTaskIds,
+  })
+}
+
 function personalTask(
   overrides: Partial<PersonalTaskFixture> = {},
 ): PersonalTaskFixture {
@@ -366,6 +560,7 @@ function personalTask(
     start_date: null,
     owner_user_id: user.id,
     status: 'todo',
+    child_count: 0,
     ...overrides,
   }
 }
@@ -623,6 +818,594 @@ describe('AI personal task Agent', () => {
 
   after(async () => {
     await server.close()
+  })
+
+  it('prepares deletion by exact title or ID and archives only after confirmation', async () => {
+    const first = personalTask()
+    const second = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976541',
+      title: 'Delete by ID',
+      description: null,
+      due_at: '2027-01-05T05:00:00.000Z',
+      priority: 'high',
+      status: 'in_progress',
+    })
+    server.setPersonalTasks([first, second])
+    const completionCount = server.completions.length
+
+    const preparedResponse = await ask(
+      server,
+      'Xóa công việc cá nhân Test Agent 1.',
+    )
+    const prepared = await preparedResponse.json()
+    assert.equal(preparedResponse.status, 200)
+    assert.equal(prepared.intent, 'DELETE_PERSONAL_TASK')
+    assert.equal(prepared.preview.actionType, 'DELETE_PERSONAL_TASK')
+    assert.equal(prepared.preview.taskId, first.id)
+    assert.equal(prepared.preview.title, first.title)
+    assert.equal(prepared.preview.description, first.description)
+    assert.equal(prepared.preview.dueAt, null)
+    assert.equal(prepared.preview.priority, first.priority)
+    assert.equal(prepared.preview.status, first.status)
+    assert.equal(prepared.preview.confirmationRequired, true)
+    assert.match(prepared.preview.warning, /không thể hoàn tác|lưu trữ/i)
+    assert.equal(server.personalTaskArchiveCount, 0)
+    assert.equal(server.completions.length, completionCount)
+
+    const confirmedResponse = await postAi(server, 'confirm', {
+      confirmationToken: prepared.preview.confirmationToken,
+    })
+    const confirmed = await confirmedResponse.json()
+    assert.equal(confirmedResponse.status, 200)
+    assert.equal(confirmed.intent, 'DELETE_PERSONAL_TASK')
+    assert.equal(confirmed.deletedTask.id, first.id)
+    assert.equal(server.personalTaskArchiveCount, 1)
+    const archiveQuery = server.queries
+      .filter(({ text }) => text.includes('UPDATE tasks task') && text.includes('archived_at = now()'))
+      .at(-1)?.text
+    assert.match(archiveQuery ?? '', /scoped_task\.owner_user_id <> \$2/)
+    assert.match(archiveQuery ?? '', /scoped_task\.project_id IS NOT NULL/)
+    assert.match(archiveQuery ?? '', /scoped_task\.group_id IS NOT NULL/)
+
+    const replay = await postAi(server, 'confirm', {
+      confirmationToken: prepared.preview.confirmationToken,
+    })
+    assert.equal(replay.status, 410)
+    assert.equal(server.personalTaskArchiveCount, 1)
+
+    const byIdResponse = await ask(
+      server,
+      `Hãy xóa công việc có ID ${second.id}.`,
+    )
+    const byId = await byIdResponse.json()
+    assert.equal(byId.intent, 'DELETE_PERSONAL_TASK')
+    assert.equal(byId.preview.taskId, second.id)
+    assert.equal(byId.preview.title, second.title)
+    assert.equal(server.personalTaskArchiveCount, 1)
+  })
+
+  it('supports explicit yes confirmation only for the current pending deletion', async () => {
+    const archiveCount = server.personalTaskArchiveCount
+    server.setPersonalTasks([personalTask()])
+    const completionCount = server.completions.length
+    const preparedResponse = await ask(server, 'Delete my personal task named "Test Agent 1".')
+    const prepared = await preparedResponse.json()
+
+    const yesResponse = await postAi(server, 'chat', {
+      message: 'yes',
+      history: [],
+      pendingActionToken: prepared.pendingActionToken,
+    })
+    const result = await yesResponse.json()
+    assert.equal(yesResponse.status, 200)
+    assert.equal(result.intent, 'DELETE_PERSONAL_TASK')
+    assert.equal(result.deletedTask.id, personalTask().id)
+    assert.equal(server.personalTaskArchiveCount, archiveCount + 1)
+    assert.equal(server.completions.length, completionCount)
+
+    server.setPersonalTasks([personalTask()])
+    const unrelatedYes = await ask(server, 'yes')
+    assert.equal(unrelatedYes.status, 200)
+    assert.equal(server.personalTaskArchiveCount, archiveCount + 1)
+  })
+
+  it('resolves a just-created task to the most recent owned personal task', async () => {
+    const archiveCount = server.personalTaskArchiveCount
+    const older = personalTask({ title: 'Older task' })
+    const recent = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976541',
+      title: 'Recent task',
+    })
+    server.setPersonalTasks([older, recent])
+    server.queries.length = 0
+
+    const response = await ask(
+      server,
+      'Xóa công việc kiểm thử mà tôi vừa tạo.',
+    )
+    const result = await response.json()
+
+    assert.ok(
+      server.queries.some(({ text }) =>
+        text.includes('ORDER BY created_at DESC, id DESC'),
+      ),
+      server.queries.map(({ text }) => text).join('\n'),
+    )
+    assert.equal(response.status, 200)
+    assert.equal(result.intent, 'DELETE_PERSONAL_TASK')
+    assert.ok(result.preview, result.reply)
+    assert.equal(result.preview.taskId, recent.id)
+    assert.equal(server.personalTaskArchiveCount, archiveCount)
+  })
+
+  it('cancels deletion, lists ambiguous exact-title matches, and reports missing tasks', async () => {
+    const archiveCount = server.personalTaskArchiveCount
+    const first = personalTask()
+    const second = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976541',
+    })
+    server.setPersonalTasks([first, second])
+    const ambiguousResponse = await ask(server, 'Xóa công việc Test Agent 1.')
+    const ambiguous = await ambiguousResponse.json()
+    assert.equal(ambiguousResponse.status, 200)
+    assert.equal(ambiguous.intent, 'DELETE_PERSONAL_TASK')
+    assert.equal(ambiguous.preview, undefined)
+    assert.match(ambiguous.reply, new RegExp(first.id))
+    assert.match(ambiguous.reply, new RegExp(second.id))
+    assert.equal(server.personalTaskArchiveCount, archiveCount)
+
+    const selectedResponse = await postAi(server, 'chat', {
+      message: second.id,
+      history: [],
+      pendingActionToken: ambiguous.pendingActionToken,
+    })
+    const selected = await selectedResponse.json()
+    assert.equal(selected.intent, 'DELETE_PERSONAL_TASK')
+    assert.equal(selected.preview.taskId, second.id)
+
+    const cancelled = await postAi(server, 'cancel', {
+      confirmationToken: selected.preview.confirmationToken,
+    })
+    assert.equal(cancelled.status, 200)
+    assert.equal((await cancelled.json()).cancelled, true)
+    assert.equal(server.personalTaskArchiveCount, archiveCount)
+    const cancelledReplay = await postAi(server, 'confirm', {
+      confirmationToken: selected.preview.confirmationToken,
+    })
+    assert.equal(cancelledReplay.status, 410)
+
+    server.setPersonalTasks([])
+    const queryCount = server.queries.length
+    const missingResponse = await ask(server, 'Delete my personal task named "Not here".')
+    const missing = await missingResponse.json()
+    assert.equal(missingResponse.status, 200)
+    assert.equal(missing.intent, 'DELETE_PERSONAL_TASK')
+    assert.equal(missing.preview, undefined)
+    assert.match(missing.reply, /không tìm thấy/i)
+    assert.equal(
+      server.queries.slice(queryCount).some(({ text }) =>
+        text.includes('UPDATE tasks task'),
+      ),
+      false,
+    )
+  })
+
+  it('rejects expired, cross-user, changed, and non-personal deletion targets', async () => {
+    const baseArchiveCount = server.personalTaskArchiveCount
+    server.setPersonalTasks([personalTask()])
+    const preparedResponse = await ask(
+      server,
+      'Delete my personal task named "Test Agent 1".',
+    )
+    const prepared = await preparedResponse.json()
+
+    const otherUserConfirm = await fetch(
+      `${server.baseUrl}/api/ai/confirm`,
+      {
+        method: 'POST',
+        headers: {
+          Origin: frontendOrigin,
+          Cookie: server.otherCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          confirmationToken: prepared.preview.confirmationToken,
+        }),
+      },
+    )
+    assert.equal(otherUserConfirm.status, 403)
+    assert.equal(server.personalTaskArchiveCount, baseArchiveCount)
+
+    server.setPersonalTasks([
+      personalTask({ updated_at: '2026-12-01T10:00:01.000Z' }),
+    ])
+    const changed = await postAi(server, 'confirm', {
+      confirmationToken: prepared.preview.confirmationToken,
+    })
+    assert.equal(changed.status, 409)
+    assert.equal(server.personalTaskArchiveCount, baseArchiveCount)
+
+    const projectTask = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976541',
+      title: 'Project only',
+      project_id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976500',
+    })
+    const teamTask = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976542',
+      title: 'Team only',
+      group_id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976501',
+    })
+    const anotherUsersTask = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976543',
+      title: 'Another user task',
+      owner_user_id: 'user-other',
+    })
+    server.setPersonalTasks([projectTask, teamTask, anotherUsersTask])
+    for (const target of [
+      projectTask.title,
+      teamTask.title,
+      anotherUsersTask.title,
+    ]) {
+      const response = await ask(
+        server,
+        `Delete my personal task named "${target}".`,
+      )
+      const result = await response.json()
+      assert.equal(result.preview, undefined)
+      assert.match(result.reply, /không tìm thấy/i)
+    }
+    assert.equal(server.personalTaskArchiveCount, baseArchiveCount)
+
+    server.setPersonalTasks([personalTask()])
+    const expiringResponse = await ask(
+      server,
+      'Delete my personal task named "Test Agent 1".',
+    )
+    const expiring = await expiringResponse.json()
+    const originalNow = Date.now
+    try {
+      Date.now = () => originalNow() + 11 * 60 * 1000
+      const expired = await postAi(server, 'confirm', {
+        confirmationToken: expiring.preview.confirmationToken,
+      })
+      assert.equal(expired.status, 410)
+    } finally {
+      Date.now = originalNow
+    }
+    assert.equal(server.personalTaskArchiveCount, baseArchiveCount)
+  })
+
+  it('strips Vietnamese conversational suffixes but preserves quoted task titles', async () => {
+    const prompts = [
+      ['xóa công việc test agent 2 cho tôi', 'Test Agent 2'],
+      ['hãy xóa task Test Agent 2 nhé', 'Test Agent 2'],
+      ['giúp tôi xóa công việc có tên là Test Agent 2', 'Test Agent 2'],
+      ['xóa công việc Test Agent 2 với', 'Test Agent 2'],
+      ['xóa công việc "Review nhé với" cho tôi', 'Review nhé với'],
+      ['xóa công việc "đang quá hạn cho tôi"', 'đang quá hạn cho tôi'],
+    ] as const
+
+    for (const [index, [message, title]] of prompts.entries()) {
+      server.setPersonalTasks([
+        personalTask({
+          id: `b17f8fa0-7f6b-4df2-85a4-bab57e9765${String(index)}0`,
+          title,
+        }),
+        ...(index === 0
+          ? [
+              personalTask({
+                id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976599',
+                title: 'Test Agent 2 cho tôi',
+              }),
+            ]
+          : []),
+      ])
+      const response = await ask(server, message)
+      const result = await response.json()
+
+      assert.equal(response.status, 200, message)
+      assert.equal(result.preview?.title, title, result.reply)
+      const cancelled = await postAi(server, 'cancel', {
+        confirmationToken: result.preview.confirmationToken,
+      })
+      assert.equal(cancelled.status, 200)
+    }
+  })
+
+  it('selects, previews, confirms, cancels, and replays filtered personal-task deletions safely', async () => {
+    const archiveCount = server.personalTaskArchiveCount
+    const overdueOne = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976551',
+      title: 'Overdue one',
+      due_at: '2020-01-01T00:00:00.000Z',
+    })
+    const overdueTwo = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976552',
+      title: 'Overdue two',
+      due_at: '2020-01-02T00:00:00.000Z',
+    })
+    const overdueThree = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976553',
+      title: 'Overdue three',
+      due_at: '2020-01-03T00:00:00.000Z',
+    })
+    const completedOverdue = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976554',
+      title: 'Completed overdue',
+      due_at: '2020-01-04T00:00:00.000Z',
+      status: 'done',
+    })
+    const projectOverdue = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976555',
+      title: 'Project overdue',
+      due_at: '2020-01-05T00:00:00.000Z',
+      project_id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976500',
+    })
+    const teamOverdue = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976556',
+      title: 'Team overdue',
+      due_at: '2020-01-06T00:00:00.000Z',
+      group_id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976501',
+    })
+    const anotherUsersOverdue = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976557',
+      title: 'Other user overdue',
+      due_at: '2020-01-07T00:00:00.000Z',
+      owner_user_id: 'user-other',
+    })
+    const notStarted = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976558',
+      title: 'Not started task',
+      due_at: null,
+      status: 'todo',
+    })
+    server.setPersonalTasks([
+      overdueOne,
+      overdueTwo,
+      overdueThree,
+      completedOverdue,
+      projectOverdue,
+      teamOverdue,
+      anotherUsersOverdue,
+      notStarted,
+    ])
+
+    const selectionResponse = await ask(
+      server,
+      'Xóa công việc đang quá hạn cho tôi.',
+    )
+    const selectionResult = await selectionResponse.json()
+    assert.equal(selectionResponse.status, 200)
+    assert.equal(selectionResult.selection.filter, 'overdue')
+    assert.equal(selectionResult.selection.total, 3)
+    assert.deepEqual(
+      selectionResult.selection.tasks.map((task: { id: string }) => task.id),
+      [overdueOne.id, overdueTwo.id, overdueThree.id],
+    )
+    assert.equal(selectionResult.preview, undefined)
+    assert.equal(server.personalTaskArchiveCount, archiveCount)
+
+    const otherUserSelection = await fetch(
+      `${server.baseUrl}/api/ai/prepare`,
+      {
+        method: 'POST',
+        headers: {
+          Origin: frontendOrigin,
+          Cookie: server.otherCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          message: 'Prepare selected tasks for deletion.',
+          pendingActionToken: selectionResult.selection.selectionToken,
+          selectedTaskIds: [overdueOne.id],
+        }),
+      },
+    )
+    assert.equal(otherUserSelection.status, 403)
+    assert.equal(server.personalTaskArchiveCount, archiveCount)
+
+    const selectedResponse = await prepareSelectedPersonalTasks(
+      server,
+      selectionResult.selection.selectionToken,
+      [overdueOne.id, overdueTwo.id],
+    )
+    const selected = await selectedResponse.json()
+    assert.equal(selectedResponse.status, 200)
+    assert.equal(selected.preview.actionType, 'DELETE_PERSONAL_TASKS')
+    assert.equal(selected.preview.totalMatching, 3)
+    assert.deepEqual(
+      selected.preview.selectedTasks.map((task: { id: string }) => task.id),
+      [overdueOne.id, overdueTwo.id],
+    )
+    assert.equal(server.personalTaskArchiveCount, archiveCount)
+
+    const otherUserConfirm = await fetch(
+      `${server.baseUrl}/api/ai/confirm`,
+      {
+        method: 'POST',
+        headers: {
+          Origin: frontendOrigin,
+          Cookie: server.otherCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          confirmationToken: selected.preview.confirmationToken,
+        }),
+      },
+    )
+    assert.equal(otherUserConfirm.status, 403)
+    assert.equal(server.personalTaskArchiveCount, archiveCount)
+
+    const confirmedResponse = await postAi(server, 'confirm', {
+      confirmationToken: selected.preview.confirmationToken,
+    })
+    const confirmed = await confirmedResponse.json()
+    assert.equal(confirmedResponse.status, 200)
+    assert.deepEqual(
+      confirmed.deletedTasks.map((task: { id: string }) => task.id),
+      [overdueOne.id, overdueTwo.id],
+    )
+    assert.equal(server.personalTaskArchiveCount, archiveCount + 2)
+
+    const replay = await postAi(server, 'confirm', {
+      confirmationToken: selected.preview.confirmationToken,
+    })
+    assert.equal(replay.status, 410)
+    assert.equal(server.personalTaskArchiveCount, archiveCount + 2)
+
+    const selectAllResponse = await ask(
+      server,
+      'Xóa công việc đang quá hạn cho tôi.',
+    )
+    const selectAll = await selectAllResponse.json()
+    assert.equal(selectAll.selection.total, 1)
+    const allSelectedResponse = await prepareSelectedPersonalTasks(
+      server,
+      selectAll.selection.selectionToken,
+      selectAll.selection.tasks.map((task: { id: string }) => task.id),
+    )
+    const allSelected = await allSelectedResponse.json()
+    assert.equal(allSelected.preview.selectedTasks.length, 1)
+    const allConfirmed = await postAi(server, 'confirm', {
+      confirmationToken: allSelected.preview.confirmationToken,
+    })
+    assert.equal(allConfirmed.status, 200)
+    assert.equal(server.personalTaskArchiveCount, archiveCount + 3)
+
+    const cancelSelectionResponse = await ask(
+      server,
+      'Xóa công việc chưa bắt đầu.',
+    )
+    const cancelSelection = await cancelSelectionResponse.json()
+    assert.ok(cancelSelection.selection, cancelSelection.reply)
+    assert.equal(cancelSelection.selection.filter, 'not_started')
+    const cancelPreviewResponse = await prepareSelectedPersonalTasks(
+      server,
+      cancelSelection.selection.selectionToken,
+      cancelSelection.selection.tasks.map((task: { id: string }) => task.id),
+    )
+    const cancelPreview = await cancelPreviewResponse.json()
+    const cancelled = await postAi(server, 'cancel', {
+      confirmationToken: cancelPreview.preview.confirmationToken,
+    })
+    assert.equal(cancelled.status, 200)
+    assert.equal(server.personalTaskArchiveCount, archiveCount + 3)
+    const cancelledReplay = await postAi(server, 'confirm', {
+      confirmationToken: cancelPreview.preview.confirmationToken,
+    })
+    assert.equal(cancelledReplay.status, 410)
+  })
+
+  it('filters completed, not-started, and low-priority tasks and handles empty results', async () => {
+    const completed = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976561',
+      title: 'Completed',
+      status: 'done',
+    })
+    const notStarted = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976562',
+      title: 'Not started',
+      status: 'todo',
+      priority: 'high',
+    })
+    const lowPriority = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976563',
+      title: 'Low priority',
+      status: 'in_progress',
+      priority: 'low',
+    })
+    const completedProjectTask = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976564',
+      title: 'Project completed',
+      status: 'done',
+      project_id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976500',
+    })
+    server.setPersonalTasks([
+      completed,
+      notStarted,
+      lowPriority,
+      completedProjectTask,
+    ])
+    const cases = [
+      ['Xóa các công việc đã hoàn thành.', 'completed', [completed.id]],
+      ['Xóa công việc chưa bắt đầu.', 'not_started', [notStarted.id]],
+      ['Xóa những công việc có mức ưu tiên thấp.', 'priority_low', [lowPriority.id]],
+    ] as const
+    for (const [message, filter, expectedIds] of cases) {
+      const response = await ask(server, message)
+      const result = await response.json()
+      assert.ok(result.selection, `${message}: ${result.reply}`)
+      assert.equal(result.selection.filter, filter, message)
+      assert.deepEqual(
+        result.selection.tasks.map((task: { id: string }) => task.id),
+        expectedIds,
+      )
+      await postAi(server, 'cancel', {
+        confirmationToken: result.selection.selectionToken,
+      })
+    }
+
+    server.setPersonalTasks([])
+    const archiveCount = server.personalTaskArchiveCount
+    const emptyResponse = await ask(server, 'Xóa các công việc đã hoàn thành.')
+    const empty = await emptyResponse.json()
+    assert.equal(empty.selection, undefined)
+    assert.equal(empty.preview, undefined)
+    assert.match(empty.reply, /không có công việc cá nhân nào/i)
+    assert.equal(server.personalTaskArchiveCount, archiveCount)
+  })
+
+  it('refreshes changed conditional selections and rejects stale versions before bulk deletion', async () => {
+    const archiveCount = server.personalTaskArchiveCount
+    const first = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976571',
+      title: 'Overdue first',
+      due_at: '2020-01-01T00:00:00.000Z',
+    })
+    const second = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976572',
+      title: 'Overdue second',
+      due_at: '2020-01-02T00:00:00.000Z',
+    })
+    server.setPersonalTasks([first])
+    const initialResponse = await ask(
+      server,
+      'Xóa công việc quá hạn cho tôi.',
+    )
+    const initial = await initialResponse.json()
+    server.setPersonalTasks([first, second])
+
+    const refreshResponse = await prepareSelectedPersonalTasks(
+      server,
+      initial.selection.selectionToken,
+      [first.id],
+    )
+    const refreshed = await refreshResponse.json()
+    assert.equal(refreshed.preview, undefined)
+    assert.equal(refreshed.selection.refreshed, true)
+    assert.equal(refreshed.selection.total, 2)
+    assert.equal(server.personalTaskArchiveCount, archiveCount)
+
+    const previewResponse = await prepareSelectedPersonalTasks(
+      server,
+      refreshed.selection.selectionToken,
+      [first.id, second.id],
+    )
+    const preview = await previewResponse.json()
+    assert.equal(preview.preview.selectedTasks.length, 2)
+    server.setPersonalTasks([
+      first,
+      personalTask({
+        ...second,
+        updated_at: '2026-12-01T10:00:01.000Z',
+      }),
+    ])
+
+    const staleConfirm = await postAi(server, 'confirm', {
+      confirmationToken: preview.preview.confirmationToken,
+    })
+    assert.equal(staleConfirm.status, 409)
+    assert.equal(server.personalTaskArchiveCount, archiveCount)
   })
 
   it('asks for a missing title and continues the same pending action when supplied', async () => {
@@ -1054,6 +1837,7 @@ describe('AI personal task Agent', () => {
 
   it('preserves read-only routing and refuses project or Team creation', async () => {
     server.queries.length = 0
+    const archiveCount = server.personalTaskArchiveCount
     const readOnly = await ask(server, 'How many tasks do I need to complete?')
     assert.equal(readOnly.status, 200)
     assert.equal(server.queries.length, 1)
@@ -1062,6 +1846,8 @@ describe('AI personal task Agent', () => {
       'Create a project called Release',
       'Tạo nhóm mới tên Engineering',
       'Create a task in my project',
+      'Delete a task in my project',
+      'Xóa công việc thuộc nhóm Engineering',
     ]) {
       const response = await ask(server, message)
       const result = await response.json()
@@ -1069,5 +1855,6 @@ describe('AI personal task Agent', () => {
       assert.equal(result.preview, undefined)
     }
     assert.equal(server.taskInsertCount, 1)
+    assert.equal(server.personalTaskArchiveCount, archiveCount)
   })
 })

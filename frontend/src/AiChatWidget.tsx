@@ -8,8 +8,10 @@ interface ChatMessage {
   role: MessageRole
   content: string
   preview?: TaskPreview
+  selection?: DeleteTaskSelection
   createdTask?: CreatedTask
-  completedAction?: 'created' | 'updated'
+  deletedTasks?: CreatedTask[]
+  completedAction?: 'created' | 'updated' | 'deleted'
   cancelled?: boolean
 }
 
@@ -43,7 +45,62 @@ interface UpdateTaskPreview {
   confirmationToken: string
 }
 
-type TaskPreview = CreateTaskPreview | UpdateTaskPreview
+interface DeleteTaskPreview {
+  actionType: 'DELETE_PERSONAL_TASK'
+  taskId: string
+  title: string
+  description: string | null
+  dueAt: string | null
+  priority: 'low' | 'medium' | 'high' | 'urgent'
+  status: string
+  childCount: number
+  warning: string
+  confirmationRequired: true
+  confirmationToken: string
+}
+
+interface DeleteTaskSelection {
+  actionType: 'SELECT_PERSONAL_TASKS_FOR_DELETION'
+  filter: 'overdue' | 'completed' | 'not_started' | 'priority_low'
+  filterLabel: string
+  total: number
+  tasks: Array<{
+    id: string
+    title: string
+    description: string | null
+    dueAt: string | null
+    priority: string
+    status: string
+    childCount: number
+  }>
+  selectionToken: string
+  refreshed?: boolean
+}
+
+interface BulkDeleteTaskPreview {
+  actionType: 'DELETE_PERSONAL_TASKS'
+  filter: 'overdue' | 'completed' | 'not_started' | 'priority_low'
+  filterLabel: string
+  title: string
+  totalMatching: number
+  selectedTasks: DeleteTaskSelection['tasks']
+  warning: string
+  confirmationRequired: true
+  confirmationToken: string
+}
+
+type TaskPreview =
+  | CreateTaskPreview
+  | UpdateTaskPreview
+  | DeleteTaskPreview
+  | BulkDeleteTaskPreview
+
+const taskStatusLabels: Record<string, string> = {
+  todo: 'Chưa bắt đầu',
+  in_progress: 'Đang thực hiện',
+  done: 'Hoàn thành',
+  cancelled: 'Đã hủy',
+}
 
 function formatDueAt(value: string | null): string {
   if (!value) return 'Không có'
@@ -129,6 +186,9 @@ export default function AiChatWidget() {
   const [isActionExecuting, setIsActionExecuting] = useState(false)
   const [editingConfirmationToken, setEditingConfirmationToken] = useState('')
   const [pendingActionToken, setPendingActionToken] = useState('')
+  const [selectedTaskIdsByToken, setSelectedTaskIdsByToken] = useState<
+    Record<string, string[]>
+  >({})
   const [isMinimized, setIsMinimized] = useState(false)
   const [greetingVisible, setGreetingVisible] = useState(
     () => sessionStorage.getItem('taskflow-ai-greeting-seen') !== 'true',
@@ -275,7 +335,7 @@ export default function AiChatWidget() {
 
   async function sendMessage(suggestedMessage?: string) {
     const message = (suggestedMessage ?? draft).trim()
-    if (!message || isSending) {
+    if (!message || isSending || isActionExecuting) {
       return
     }
 
@@ -318,6 +378,9 @@ export default function AiChatWidget() {
       const result: {
         reply: string
         preview?: TaskPreview
+        selection?: DeleteTaskSelection
+        deletedTasks?: CreatedTask[]
+        deletedTask?: CreatedTask
         pendingActionToken?: string
         cancelled?: boolean
         intent?: string
@@ -325,29 +388,73 @@ export default function AiChatWidget() {
       if (typeof result.reply !== 'string' || !result.reply.trim()) {
         throw new Error('Trợ lý chưa thể tạo câu trả lời. Vui lòng thử lại.')
       }
-      const updatedToken =
+      const nextPendingToken =
+        result.pendingActionToken ??
+        result.preview?.confirmationToken ??
+        result.selection?.selectionToken
+      const supersededToken =
         editingConfirmationToken ||
-        (result.intent === 'EDIT_PENDING_PERSONAL_TASK'
+        (pendingActionToken &&
+        (result.cancelled ||
+          result.deletedTask ||
+          result.deletedTasks ||
+          result.intent === 'EDIT_PENDING_PERSONAL_TASK' ||
+          (nextPendingToken && nextPendingToken !== pendingActionToken))
           ? pendingActionToken
           : '')
+      const completedToken = supersededToken
       setMessages((current) => [
-        ...current.map((item) =>
-          updatedToken &&
-          item.preview?.confirmationToken === updatedToken
-            ? {
-                ...item,
-                content: 'Bản xem trước cũ đã hết hiệu lực. Hãy dùng bản cập nhật bên dưới.',
-                preview: undefined,
-              }
-            : item,
-        ),
+        ...current.map((item) => {
+          if (
+            !completedToken ||
+            (item.preview?.confirmationToken !== completedToken &&
+              item.selection?.selectionToken !== completedToken)
+          ) {
+            return item
+          }
+          return {
+            ...item,
+            content: result.deletedTask || result.deletedTasks
+              ? 'Yêu cầu xóa đã được xác nhận.'
+              : result.cancelled
+                ? 'Yêu cầu đang chờ đã được hủy.'
+                : 'Bản xem trước cũ đã hết hiệu lực. Hãy dùng bản cập nhật bên dưới.',
+            preview: undefined,
+                selection: undefined,
+            ...(result.cancelled ? { cancelled: true } : {}),
+          }
+        }),
         {
           role: 'assistant',
           content: result.reply,
           preview: result.preview?.confirmationToken ? result.preview : undefined,
+          selection: result.selection,
+          ...(result.deletedTask
+            ? {
+                createdTask: result.deletedTask,
+                completedAction: 'deleted' as const,
+              }
+            : {}),
+          ...(result.deletedTasks
+            ? {
+                deletedTasks: result.deletedTasks,
+                completedAction: 'deleted' as const,
+              }
+            : {}),
         },
       ])
+      if (result.deletedTask || result.deletedTasks) {
+        window.dispatchEvent(new CustomEvent('taskflow-tasks-changed'))
+      }
+      if (result.selection) {
+        setSelectedTaskIdsByToken((current) => ({
+          ...current,
+          [result.selection!.selectionToken]: [],
+        }))
+      }
       if (result.cancelled) {
+        setPendingActionToken('')
+      } else if (result.deletedTask || result.deletedTasks) {
         setPendingActionToken('')
       } else if (result.pendingActionToken) {
         setPendingActionToken(result.pendingActionToken)
@@ -366,9 +473,10 @@ export default function AiChatWidget() {
   }
 
   async function confirmPreview(preview: TaskPreview) {
-    if (isActionExecuting) return
+    if (isActionExecuting || isSending) return
     setIsActionExecuting(true)
     setError('')
+    let invalidatePreview = false
     try {
       const response = await fetch('/api/ai/confirm', {
         method: 'POST',
@@ -379,14 +487,27 @@ export default function AiChatWidget() {
       const result = (await response.json().catch(() => ({}))) as {
         reply?: string
         task?: CreatedTask
+        deletedTask?: CreatedTask
+        deletedTasks?: CreatedTask[]
         message?: string
       }
       const updating = preview.actionType === 'UPDATE_PERSONAL_TASK'
-      const actionLabel = updating ? 'cập nhật' : 'tạo'
+      const bulkDeleting = preview.actionType === 'DELETE_PERSONAL_TASKS'
+      const deleting =
+        bulkDeleting || preview.actionType === 'DELETE_PERSONAL_TASK'
+      const actionLabel = deleting ? 'xóa' : updating ? 'cập nhật' : 'tạo'
       if (!response.ok) {
+        invalidatePreview = [403, 404, 409, 410].includes(response.status)
         throw new Error(result.message ?? `Không thể ${actionLabel} công việc.`)
       }
-      if (!result.task) {
+      const completedTask = updating
+        ? result.task
+        : deleting && !bulkDeleting
+          ? result.deletedTask
+          : undefined
+      const completedTasks = bulkDeleting ? result.deletedTasks : undefined
+      if (!completedTask && (!completedTasks || completedTasks.length === 0)) {
+        invalidatePreview = true
         throw new Error(
           `Máy chủ chưa xác nhận công việc đã được ${actionLabel}.`,
         )
@@ -398,9 +519,18 @@ export default function AiChatWidget() {
                 role: 'assistant',
                 content:
                   result.reply ??
-                  (updating ? 'Đã cập nhật công việc.' : 'Đã tạo công việc.'),
-                createdTask: result.task,
-                completedAction: updating ? 'updated' : 'created',
+                  (deleting
+                    ? 'Đã xóa công việc.'
+                    : updating
+                      ? 'Đã cập nhật công việc.'
+                      : 'Đã tạo công việc.'),
+                ...(completedTask ? { createdTask: completedTask } : {}),
+                ...(completedTasks ? { deletedTasks: completedTasks } : {}),
+                completedAction: deleting
+                  ? 'deleted'
+                  : updating
+                    ? 'updated'
+                    : 'created',
                 preview: undefined,
               }
             : message,
@@ -409,14 +539,22 @@ export default function AiChatWidget() {
       window.dispatchEvent(new CustomEvent('taskflow-tasks-changed'))
       setPendingActionToken('')
     } catch (confirmError) {
-      if (preview.actionType === 'UPDATE_PERSONAL_TASK') {
+      if (
+        preview.actionType === 'UPDATE_PERSONAL_TASK' ||
+        ((preview.actionType === 'DELETE_PERSONAL_TASK' ||
+          preview.actionType === 'DELETE_PERSONAL_TASKS') &&
+          invalidatePreview)
+      ) {
         setMessages((current) =>
           current.map((message) =>
             message.preview?.confirmationToken === preview.confirmationToken
               ? {
                   ...message,
                   content:
-                    'Không thể cập nhật. Bản xem trước đã hết hiệu lực; hãy chuẩn bị lại trước khi thử lần nữa.',
+                    preview.actionType === 'DELETE_PERSONAL_TASK' ||
+                    preview.actionType === 'DELETE_PERSONAL_TASKS'
+                      ? 'Không thể xóa. Bản xem trước đã hết hiệu lực; hãy chuẩn bị lại trước khi thử lần nữa.'
+                      : 'Không thể cập nhật. Bản xem trước đã hết hiệu lực; hãy chuẩn bị lại trước khi thử lần nữa.',
                   preview: undefined,
                 }
               : message,
@@ -427,7 +565,115 @@ export default function AiChatWidget() {
       setError(
         confirmError instanceof Error
           ? confirmError.message
-          : 'Không thể tạo công việc.',
+        : 'Không thể xác nhận thao tác công việc.',
+      )
+    } finally {
+      setIsActionExecuting(false)
+    }
+  }
+
+  async function prepareSelectedDeletion(selection: DeleteTaskSelection) {
+    if (isActionExecuting || isSending) return
+    const selectedTaskIds = selectedTaskIdsByToken[selection.selectionToken] ?? []
+    if (selectedTaskIds.length === 0) return
+    setIsActionExecuting(true)
+    setError('')
+    try {
+      const response = await fetch('/api/ai/prepare', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: 'Prepare the selected personal tasks for deletion.',
+          pendingActionToken: selection.selectionToken,
+          selectedTaskIds,
+        }),
+      })
+      if (!response.ok) {
+        throw new Error(
+          await getApiError(response, 'Không thể chuẩn bị thao tác xóa.'),
+        )
+      }
+      const result = (await response.json()) as {
+        reply?: string
+        preview?: TaskPreview
+        selection?: DeleteTaskSelection
+        pendingActionToken?: string
+      }
+      if (typeof result.reply !== 'string' || !result.reply.trim()) {
+        throw new Error('Máy chủ chưa trả về kết quả chọn công việc.')
+      }
+      setMessages((current) =>
+        current.map((message) =>
+          message.selection?.selectionToken === selection.selectionToken
+            ? {
+                ...message,
+                content: result.reply!,
+                selection: result.selection,
+                preview: result.preview,
+              }
+            : message,
+        ),
+      )
+      if (result.selection) {
+        setSelectedTaskIdsByToken((current) => ({
+          ...current,
+          [result.selection!.selectionToken]: [],
+        }))
+      }
+      setPendingActionToken(
+        result.pendingActionToken ??
+          result.preview?.confirmationToken ??
+          result.selection?.selectionToken ??
+          '',
+      )
+    } catch (selectionError) {
+      setError(
+        selectionError instanceof Error
+          ? selectionError.message
+          : 'Không thể chuẩn bị thao tác xóa.',
+      )
+    } finally {
+      setIsActionExecuting(false)
+    }
+  }
+
+  async function cancelSelection(selection: DeleteTaskSelection) {
+    if (isActionExecuting || isSending) return
+    setIsActionExecuting(true)
+    setError('')
+    try {
+      const response = await fetch('/api/ai/cancel', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          confirmationToken: selection.selectionToken,
+        }),
+      })
+      if (!response.ok) {
+        throw new Error(
+          await getApiError(response, 'Không thể hủy lựa chọn lúc này.'),
+        )
+      }
+      setMessages((current) =>
+        current.map((message) =>
+          message.selection?.selectionToken === selection.selectionToken
+            ? {
+                ...message,
+                content: 'Đã hủy lựa chọn. Không có công việc nào bị xóa.',
+                selection: undefined,
+                cancelled: true,
+              }
+            : message,
+        ),
+      )
+      setPendingActionToken('')
+    } catch (cancelError) {
+      setError(
+        cancelError instanceof Error
+          ? cancelError.message
+          : 'Không thể hủy lựa chọn lúc này.',
       )
     } finally {
       setIsActionExecuting(false)
@@ -435,7 +681,7 @@ export default function AiChatWidget() {
   }
 
   async function cancelPreview(preview: TaskPreview) {
-    if (isActionExecuting) return
+    if (isActionExecuting || isSending) return
     setIsActionExecuting(true)
     try {
       const response = await fetch('/api/ai/cancel', {
@@ -455,9 +701,12 @@ export default function AiChatWidget() {
             ? {
                 role: 'assistant',
                 content:
-                  preview.actionType === 'UPDATE_PERSONAL_TASK'
-                    ? 'Đã hủy cập nhật. Công việc chưa được thay đổi.'
-                    : 'Đã hủy. Công việc chưa được tạo.',
+                  preview.actionType === 'DELETE_PERSONAL_TASK' ||
+                  preview.actionType === 'DELETE_PERSONAL_TASKS'
+                    ? 'Đã hủy yêu cầu xóa. Công việc chưa bị thay đổi.'
+                    : preview.actionType === 'UPDATE_PERSONAL_TASK'
+                      ? 'Đã hủy cập nhật. Công việc chưa được thay đổi.'
+                      : 'Đã hủy. Công việc chưa được tạo.',
                 cancelled: true,
                 preview: undefined,
               }
@@ -473,6 +722,12 @@ export default function AiChatWidget() {
   }
 
   function editPreview(preview: TaskPreview) {
+    const taskTitle =
+      preview.actionType === 'CREATE_PERSONAL_TASK'
+        ? preview.title
+        : preview.actionType === 'UPDATE_PERSONAL_TASK'
+          ? preview.currentValues.title
+          : preview.title
     setDraft('Change the pending task: ')
     setEditingConfirmationToken(preview.confirmationToken)
     setError('')
@@ -480,7 +735,7 @@ export default function AiChatWidget() {
       ...current,
       {
         role: 'assistant',
-        content: `Hãy nhập thông tin cần sửa cho công việc "${preview.actionType === 'CREATE_PERSONAL_TASK' ? preview.title : preview.currentValues.title}".`,
+        content: `Hãy nhập thông tin cần sửa cho công việc "${taskTitle}".`,
       },
     ])
   }
@@ -551,29 +806,153 @@ export default function AiChatWidget() {
                       <img className="ai-chat-message-avatar" src={aiMascot} alt="" />
                     )}
                     <p>{item.content}</p>
+                    {item.selection && (
+                      <div className="ai-chat-task-selection">
+                        <span className="ai-chat-task-preview__scope">
+                          Chọn công việc cá nhân
+                        </span>
+                        <strong>
+                          {item.selection.total} công việc phù hợp ·{' '}
+                          {item.selection.filterLabel}
+                        </strong>
+                        {item.selection.refreshed && (
+                          <p role="status">
+                            Danh sách đã thay đổi. Hãy xem lại và chọn lại.
+                          </p>
+                        )}
+                        <label className="ai-chat-task-selection__all">
+                          <input
+                            type="checkbox"
+                            aria-label="Chọn tất cả công việc phù hợp"
+                            checked={
+                              (selectedTaskIdsByToken[
+                                item.selection.selectionToken
+                              ] ?? []).length === item.selection.tasks.length
+                            }
+                            onChange={(event) =>
+                              setSelectedTaskIdsByToken((current) => ({
+                                ...current,
+                                [item.selection!.selectionToken]: event.target
+                                  .checked
+                                  ? item.selection!.tasks.map(
+                                      (task) => task.id,
+                                    )
+                                  : [],
+                              }))
+                            }
+                          />
+                          Chọn tất cả
+                        </label>
+                        <div className="ai-chat-task-selection__list">
+                          {item.selection.tasks.map((task) => {
+                            const selectedIds =
+                              selectedTaskIdsByToken[
+                                item.selection!.selectionToken
+                              ] ?? []
+                            return (
+                              <label
+                                className="ai-chat-task-selection__item"
+                                key={task.id}
+                              >
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Chọn ${task.title}`}
+                                  checked={selectedIds.includes(task.id)}
+                                  onChange={(event) =>
+                                    setSelectedTaskIdsByToken((current) => {
+                                      const currentIds =
+                                        current[
+                                          item.selection!.selectionToken
+                                        ] ?? []
+                                      return {
+                                        ...current,
+                                        [item.selection!.selectionToken]:
+                                          event.target.checked
+                                            ? [...currentIds, task.id]
+                                            : currentIds.filter(
+                                                (id) => id !== task.id,
+                                              ),
+                                      }
+                                    })
+                                  }
+                                />
+                                <span>
+                                  <strong>{task.title}</strong>
+                                  <small>
+                                    ID: {task.id} · {task.status} ·{' '}
+                                    {task.priority} ·{' '}
+                                    {formatDueAt(task.dueAt)}
+                                  </small>
+                                </span>
+                              </label>
+                            )
+                          })}
+                        </div>
+                        <div className="ai-chat-task-preview__actions">
+                          <button
+                            type="button"
+                            disabled={
+                              isActionExecuting ||
+                              isSending ||
+                              !(selectedTaskIdsByToken[
+                                item.selection.selectionToken
+                              ] ?? []).length
+                            }
+                            onClick={() =>
+                              void prepareSelectedDeletion(item.selection!)
+                            }
+                          >
+                            {isActionExecuting
+                              ? 'Đang xử lý…'
+                              : `Xem trước xóa (${(selectedTaskIdsByToken[item.selection.selectionToken] ?? []).length})`}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isActionExecuting || isSending}
+                            onClick={() =>
+                              void cancelSelection(item.selection!)
+                            }
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {item.preview && (
-                      <div className="ai-chat-task-preview">
+                      <div
+                        className={`ai-chat-task-preview${item.preview.actionType === 'DELETE_PERSONAL_TASK' || item.preview.actionType === 'DELETE_PERSONAL_TASKS' ? ' ai-chat-task-preview--delete' : ''}`}
+                      >
                         <span className="ai-chat-task-preview__scope">
                           {item.preview.actionType === 'CREATE_PERSONAL_TASK'
                             ? 'Tạo công việc cá nhân'
-                            : 'Cập nhật công việc cá nhân'}
+                            : item.preview.actionType === 'UPDATE_PERSONAL_TASK'
+                              ? 'Cập nhật công việc cá nhân'
+                              : item.preview.actionType === 'DELETE_PERSONAL_TASKS'
+                                ? 'Xóa nhiều công việc cá nhân'
+                              : 'Xóa công việc cá nhân'}
                         </span>
                         <strong>
                           {item.preview.actionType === 'CREATE_PERSONAL_TASK'
                             ? item.preview.title || 'Chưa có tên công việc'
-                            : item.preview.currentValues.title}
+                            : item.preview.actionType === 'UPDATE_PERSONAL_TASK'
+                              ? item.preview.currentValues.title
+                              : item.preview.title}
                         </strong>
-                        {item.preview.actionType === 'CREATE_PERSONAL_TASK' &&
+                        {item.preview.actionType !== 'UPDATE_PERSONAL_TASK' &&
+                          item.preview.actionType !== 'DELETE_PERSONAL_TASKS' &&
                           item.preview.description && (
                             <span>{item.preview.description}</span>
                           )}
+                        {item.preview.actionType !== 'DELETE_PERSONAL_TASKS' && (
                         <dl>
                           <div>
                             <dt>Hạn</dt>
                             <dd>
                               {item.preview.actionType === 'CREATE_PERSONAL_TASK'
                                 ? formatDueAt(item.preview.dueAt)
-                                : formatDueAt(item.preview.proposedValues.dueAt)}
+                                : item.preview.actionType === 'UPDATE_PERSONAL_TASK'
+                                  ? formatDueAt(item.preview.proposedValues.dueAt)
+                                  : formatDueAt(item.preview.dueAt)}
                             </dd>
                           </div>
                           <div>
@@ -581,26 +960,68 @@ export default function AiChatWidget() {
                             <dd>
                               {item.preview.actionType === 'CREATE_PERSONAL_TASK'
                                 ? item.preview.priority
-                                : item.preview.proposedValues.priority}
+                                : item.preview.actionType === 'UPDATE_PERSONAL_TASK'
+                                  ? item.preview.proposedValues.priority
+                                  : item.preview.priority}
                             </dd>
                           </div>
+                          {item.preview.actionType === 'DELETE_PERSONAL_TASK' && (
+                            <div>
+                              <dt>Trạng thái hiện tại</dt>
+                              <dd>
+                                {taskStatusLabels[item.preview.status] ??
+                                  item.preview.status}
+                              </dd>
+                            </div>
+                          )}
+                          {item.preview.actionType === 'DELETE_PERSONAL_TASK' &&
+                            item.preview.childCount > 0 && (
+                              <div>
+                                <dt>Công việc con</dt>
+                                <dd>{item.preview.childCount}</dd>
+                              </div>
+                            )}
                         </dl>
+                        )}
+                        {item.preview.actionType === 'DELETE_PERSONAL_TASKS' && (
+                            <div className="ai-chat-task-preview__selected">
+                              <span>
+                                Đã chọn {item.preview.selectedTasks.length} /{' '}
+                                {item.preview.totalMatching} công việc phù hợp
+                              </span>
+                              <ul>
+                                {item.preview.selectedTasks.map((task) => (
+                                  <li key={task.id}>
+                                    {task.title} · {task.status} · {task.priority}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                        )}
                         {item.preview.actionType === 'UPDATE_PERSONAL_TASK' && (
                           <UpdatePreviewChanges preview={item.preview} />
                         )}
-                        {item.preview.actionType === 'CREATE_PERSONAL_TASK' &&
-                          item.preview.validationMessages.length > 0 && (
-                          <div className="ai-chat-task-preview__errors">
-                            {item.preview.validationMessages.map((message) => (
-                              <p key={message}>{message}</p>
-                            ))}
+                        {(item.preview.actionType === 'DELETE_PERSONAL_TASK' ||
+                          item.preview.actionType === 'DELETE_PERSONAL_TASKS') && (
+                          <div className="ai-chat-task-preview__warning" role="alert">
+                            <strong>Cảnh báo: thao tác xóa</strong>
+                            <span>{item.preview.warning}</span>
                           </div>
                         )}
+                        {item.preview.actionType === 'CREATE_PERSONAL_TASK' &&
+                          item.preview.validationMessages.length > 0 && (
+                            <div className="ai-chat-task-preview__errors">
+                              {item.preview.validationMessages.map((message) => (
+                                <p key={message}>{message}</p>
+                              ))}
+                            </div>
+                          )}
                         <div className="ai-chat-task-preview__actions">
                           <button
                             type="button"
                             disabled={
                               isActionExecuting ||
+                              isSending ||
                               (item.preview.actionType === 'CREATE_PERSONAL_TASK' &&
                                 item.preview.validationStatus !== 'valid')
                             }
@@ -610,20 +1031,49 @@ export default function AiChatWidget() {
                               ? 'Đang xử lý…'
                               : item.preview.actionType === 'UPDATE_PERSONAL_TASK'
                                 ? 'Xác nhận cập nhật'
-                                : 'Xác nhận'}
+                                : item.preview.actionType === 'DELETE_PERSONAL_TASK'
+                                  ? 'Xác nhận xóa'
+                                  : item.preview.actionType === 'DELETE_PERSONAL_TASKS'
+                                    ? 'Xác nhận xóa đã chọn'
+                                    : 'Xác nhận'}
                           </button>
-                          <button type="button" disabled={isActionExecuting} onClick={() => editPreview(item.preview!)}>Sửa</button>
-                          <button type="button" disabled={isActionExecuting} onClick={() => void cancelPreview(item.preview!)}>Hủy</button>
+                          {item.preview.actionType !== 'DELETE_PERSONAL_TASK' &&
+                            item.preview.actionType !== 'DELETE_PERSONAL_TASKS' && (
+                            <button
+                              type="button"
+                              disabled={isActionExecuting || isSending}
+                              onClick={() => editPreview(item.preview!)}
+                            >
+                              Sửa
+                            </button>
+                          )}
+                          <button type="button" disabled={isActionExecuting || isSending} onClick={() => void cancelPreview(item.preview!)}>Hủy</button>
                         </div>
                       </div>
                     )}
                     {item.createdTask && (
                       <div className="ai-chat-task-created">
                         <strong>
-                          {item.completedAction === 'updated' ? 'Đã cập nhật: ' : 'Đã tạo: '}
+                          {item.completedAction === 'deleted'
+                            ? 'Đã xóa: '
+                            : item.completedAction === 'updated'
+                              ? 'Đã cập nhật: '
+                              : 'Đã tạo: '}
                           {item.createdTask.title}
                         </strong>
-                        <a href="/my-tasks">Mở công việc của tôi</a>
+                        {item.completedAction !== 'deleted' && (
+                          <a href="/my-tasks">Mở công việc của tôi</a>
+                        )}
+                      </div>
+                    )}
+                    {item.deletedTasks && (
+                      <div className="ai-chat-task-created">
+                        <strong>Đã xóa {item.deletedTasks.length} công việc:</strong>
+                        <ul>
+                          {item.deletedTasks.map((task) => (
+                            <li key={task.id}>{task.title}</li>
+                          ))}
+                        </ul>
                       </div>
                     )}
                   </div>

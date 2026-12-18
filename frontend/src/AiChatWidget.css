@@ -354,6 +354,7 @@
 }
 
 .ai-chat-message--assistant:has(.ai-chat-task-preview),
+.ai-chat-message--assistant:has(.ai-chat-task-selection),
 .ai-chat-message--assistant:has(.ai-chat-task-created) {
   max-width: 94%;
   align-items: flex-start;
@@ -361,6 +362,7 @@
 }
 
 .ai-chat-task-preview,
+.ai-chat-task-selection,
 .ai-chat-task-created {
   display: flex;
   min-width: min(270px, 100%);
@@ -374,6 +376,83 @@
   box-shadow: 0 5px 14px rgb(48 96 164 / 8%);
   color: #40516f;
   font-size: 12px;
+}
+
+.ai-chat-task-selection {
+  border-color: #efc7a8;
+  background: linear-gradient(145deg, #fffdfa, #fff5eb);
+}
+
+.ai-chat-task-selection__all,
+.ai-chat-task-selection__item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.ai-chat-task-selection__list {
+  display: flex;
+  max-height: 220px;
+  flex-direction: column;
+  gap: 6px;
+  overflow: auto;
+}
+
+.ai-chat-task-selection__item {
+  padding: 7px;
+  border: 1px solid #e8dfd3;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 80%);
+}
+
+.ai-chat-task-selection__item > span {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ai-chat-task-selection__item small {
+  color: #71809a;
+  overflow-wrap: anywhere;
+}
+
+.ai-chat-task-selection__all input,
+.ai-chat-task-selection__item input {
+  flex: 0 0 auto;
+  margin: 2px 0 0;
+}
+
+.ai-chat-task-preview__selected {
+  line-height: 1.5;
+}
+
+.ai-chat-task-preview__selected ul,
+.ai-chat-task-created ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.ai-chat-task-preview--delete {
+  border-color: #efb4ad;
+  background: linear-gradient(145deg, #fffafa, #fff0ed);
+}
+
+.ai-chat-task-preview--delete .ai-chat-task-preview__scope {
+  color: #b42332;
+}
+
+.ai-chat-task-preview__warning {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  border: 1px solid #f1c0b9;
+  border-radius: 9px;
+  background: #fff1ee;
+  color: #8d2933;
+  line-height: 1.45;
 }
 
 .ai-chat-task-preview__scope {
@@ -449,6 +528,12 @@
 .ai-chat-task-preview__actions button:first-child {
   border-color: #2874f0;
   background: #2874f0;
+  color: #fff;
+}
+
+.ai-chat-task-preview--delete .ai-chat-task-preview__actions button:first-child {
+  border-color: #b42332;
+  background: #b42332;
   color: #fff;
 }
 
