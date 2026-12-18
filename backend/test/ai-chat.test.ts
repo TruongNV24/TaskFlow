@@ -144,6 +144,8 @@ async function startTestServer(
       if (text.includes('WITH eligible_tasks')) {
         return {
           rows: [{
+            total: 3,
+            completed: 1,
             incomplete: 2,
             overdue: 1,
             upcoming: 1,
@@ -152,16 +154,30 @@ async function startTestServer(
           rowCount: 1,
         }
       }
-      if (text.includes('active_task_count')) {
+      if (text.includes('total_task_count')) {
         return {
           rows: [{
             id: 'project-1',
-            name: 'Release project',
-            active_task_count: 4,
+            name: 'TaskFlow',
+            is_project_manager: true,
+            project_role: 'Project Manager',
+            total_task_count: 4,
             completed_task_count: 2,
             progress_percent: 50,
-            incomplete_count: 1,
+            incomplete_count: 2,
             overdue_count: 1,
+            total_count: 1,
+            managed_project_count: 1,
+          }],
+          rowCount: 1,
+        }
+      }
+      if (text.includes('personal_team_role')) {
+        return {
+          rows: [{
+            team_id: 'personal-team-16',
+            team_name: 'Nhóm 16',
+            personal_team_role: 'Team Member',
             total_count: 1,
           }],
           rowCount: 1,
@@ -172,25 +188,44 @@ async function startTestServer(
           rows: [{
             project_id: 'project-1',
             team_id: 'team-1',
-            team_name: 'Release team',
-            is_team_leader: true,
+            project_name: 'TaskFlow',
+            team_name: 'Nhóm phát triển phần mềm',
+            is_project_team_leader: false,
+            project_member_count: 2,
+            project_members: [
+              {
+                display_name: 'Project member 1',
+                project_team_role: 'Project Team Leader',
+              },
+              {
+                display_name: 'Project member 2',
+                project_team_role: 'Project Team Member',
+              },
+            ],
+            project_members_truncated: false,
             pending_count: 1,
             completed_count: 6,
             assignment_total: 12,
+            incomplete_count: 6,
+            overdue_count: 1,
             task_details_truncated: true,
             progress_percent: 50,
-            incomplete_count: 1,
-            overdue_count: 1,
             tasks: [{ id: 'task-2', assignment_status: 'PENDING' }],
             member_workloads: {
-              member_total: 1,
+              member_total: 2,
               member_details_truncated: false,
-              members: [{ display_name: 'Team member', incomplete_count: 1 }],
+              members: [
+                { display_name: 'Team member 1', incomplete_count: 1 },
+                { display_name: 'Team member 2', incomplete_count: 1 },
+              ],
             },
             total_count: 1,
           }],
           rowCount: 1,
         }
+      }
+      if (text.includes('AS project_team_role')) {
+        return { rows: [], rowCount: 0 }
       }
       if (text.includes('FROM notifications')) {
         return { rows: [], rowCount: 0 }
@@ -360,17 +395,30 @@ describe('AI TaskFlow context', () => {
     assert.match(server.queries[0]?.text ?? '', /assignment\.user_id = \$1/)
     assert.match(server.queries[0]?.text ?? '', /assignment\.status = 'completed'/)
     assert.match(server.queries[0]?.text ?? '', /assignment\.status IN \('in_progress', 'blocked'\)/)
+    assert.match(server.queries[0]?.text ?? '', /count\(\*\) FILTER \(WHERE user_status = 'done'\)/)
+    assert.match(server.queries[0]?.text ?? '', /count\(\*\) FILTER \(WHERE user_status NOT IN \('done', 'cancelled'\)\)/)
     assert.match(server.queries[0]?.text ?? '', /due_at >= now\(\).*interval '7 days'/s)
     assert.match(server.queries[0]?.text ?? '', /project_access_memberships/)
     assert.deepEqual(server.completions[0]?.taskflowContext?.userWorkload, {
+      total: 3,
+      completed: 1,
       incomplete: 2,
       overdue: 1,
       upcoming: 1,
       tasks: [{ id: 'task-1', title: 'Review release', assignment_type: 'personal' }],
       taskDetailsTruncated: true,
     })
-    assert.equal(server.completions[0]?.taskflowContext?.projects, undefined)
-    assert.equal(server.completions[0]?.taskflowContext?.teams, undefined)
+    assert.equal(
+      server.completions[0]?.taskflowContext?.accessibleProjects,
+      undefined,
+    )
+    assert.equal(
+      server.completions[0]?.taskflowContext?.projectParticipatingTeams,
+      undefined,
+    )
+    const workload = server.completions[0]?.taskflowContext?.userWorkload
+    assert.equal(workload?.completed + workload?.incomplete, workload?.total)
+    assert.ok(workload?.overdue <= workload.incomplete)
   })
 
   it('retrieves projects only through authorized, active memberships', async () => {
@@ -386,8 +434,27 @@ describe('AI TaskFlow context', () => {
     assert.match(query?.text ?? '', /project\.archived_at IS NULL/)
     assert.match(query?.text ?? '', /task\.archived_at IS NULL/)
     assert.match(query?.text ?? '', /NOT IN \('done', 'cancelled'\)/)
+    assert.match(query?.text ?? '', /count\(\*\) FILTER \(\s*WHERE task\.status <> 'cancelled'/s)
+    assert.match(query?.text ?? '', /count\(\*\) FILTER \(WHERE task\.status = 'done'\)/)
     assert.match(query?.text ?? '', /round\(counts\.task_completed::numeric \* 100 \/ counts\.task_total\)/)
-    assert.equal(server.completions.at(-1)?.taskflowContext?.projects?.[0]?.progress_percent, 50)
+    assert.equal(
+      server.completions.at(-1)?.taskflowContext?.accessibleProjects?.[0]
+        ?.progress_percent,
+      50,
+    )
+    assert.equal(
+      server.completions.at(-1)?.taskflowContext?.managedProjects?.[0]
+        ?.project_role,
+      'Project Manager',
+    )
+    const project =
+      server.completions.at(-1)?.taskflowContext?.accessibleProjects?.[0]
+    assert.equal(
+      Number(project?.completed_task_count) +
+        Number(project?.incomplete_count),
+      project?.total_task_count,
+    )
+    assert.ok(Number(project?.overdue_count) <= Number(project?.incomplete_count))
     assert.equal(server.completions.at(-1)?.taskflowContext?.userWorkload, undefined)
   })
 
@@ -396,13 +463,19 @@ describe('AI TaskFlow context', () => {
     const response = await ask(server, 'What tasks are assigned to my team?')
 
     assert.equal(response.status, 200)
-    assert.equal(server.queries.length, 1)
-    const query = server.queries[0]
+    assert.equal(server.queries.length, 3)
+    const query = server.queries.find(({ text }) =>
+      text.includes('member_workloads'),
+    )
+    assert.ok(query)
     assert.deepEqual(query?.values, [user.id])
     assert.match(query?.text ?? '', /current_member\.team_id = project_team\.team_id/)
     assert.match(query?.text ?? '', /current_member\.user_id = \$1/)
     assert.match(query?.text ?? '', /project\.project_manager_user_id = \$1/)
     assert.match(query?.text ?? '', /project_team\.project_team_leader_user_id = \$1/)
+    assert.match(query?.text ?? '', /project_member_summary\.member_count/)
+    assert.match(query?.text ?? '', /project_member\.left_at IS NULL/)
+    assert.match(query?.text ?? '', /Project Team Leader/)
     assert.match(query?.text ?? '', /status IN \('PENDING', 'ACCEPTED', 'IN_PROGRESS', 'COMPLETED'\)/)
     assert.match(query?.text ?? '', /released_at IS NULL/)
     assert.match(query?.text ?? '', /DISTINCT ON \(assignment\.task_id, assignment\.team_id\)/)
@@ -413,9 +486,91 @@ describe('AI TaskFlow context', () => {
     assert.match(query?.text ?? '', /current_group_member\.left_at IS NULL/)
     assert.match(query?.text ?? '', /team_task\.status <> 'cancelled'/)
     assert.match(query?.text ?? '', /assignment_counts\.assignment_total > 10 AS task_details_truncated/)
-    assert.equal(server.completions.at(-1)?.taskflowContext?.teams?.[0]?.progress_percent, 50)
-    assert.equal(server.completions.at(-1)?.taskflowContext?.teams?.[0]?.task_details_truncated, true)
-    assert.equal(server.completions.at(-1)?.taskflowContext?.projects, undefined)
+    assert.match(query?.text ?? '', /count\(DISTINCT task\.id\)::integer AS assignment_total/)
+    assert.match(query?.text ?? '', /count\(DISTINCT task\.id\) FILTER \(\s*WHERE assignment\.status <> 'COMPLETED'/s)
+    const team =
+      server.completions.at(-1)?.taskflowContext?.projectParticipatingTeams?.[0]
+    assert.equal(team?.progress_percent, 50)
+    assert.equal(team?.task_details_truncated, true)
+    assert.equal(
+      Number(team?.completed_count) + Number(team?.incomplete_count),
+      team?.assignment_total,
+    )
+    assert.ok(Number(team?.overdue_count) <= Number(team?.incomplete_count))
+    assert.equal(
+      server.completions.at(-1)?.taskflowContext?.accessibleProjects,
+      undefined,
+    )
+  })
+
+  it('keeps personal Team membership separate from project Team participation and project role', async () => {
+    server.queries.length = 0
+    const personalResponse = await ask(server, 'Which Teams do I belong to?')
+    assert.equal(personalResponse.status, 200)
+    const personalContext = server.completions.at(-1)?.taskflowContext
+    assert.deepEqual(
+      personalContext?.personalTeams?.map(({ team_name }) => team_name),
+      ['Nhóm 16'],
+    )
+    assert.equal(personalContext?.projectParticipatingTeams, undefined)
+    assert.equal(personalContext?.projectTeamMemberships, undefined)
+    assert.equal(server.queries.length, 1)
+    assert.match(server.queries[0]?.text ?? '', /membership\.user_id = \$1/)
+    assert.match(server.queries[0]?.text ?? '', /membership\.left_at IS NULL/)
+
+    server.queries.length = 0
+    const roleResponse = await ask(server, 'What is my role in TaskFlow?')
+    assert.equal(roleResponse.status, 200)
+    const roleContext = server.completions.at(-1)?.taskflowContext
+    assert.equal(roleContext?.managedProjects?.[0]?.name, 'TaskFlow')
+    assert.equal(roleContext?.managedProjects?.[0]?.project_role, 'Project Manager')
+    assert.equal(roleContext?.personalTeams, undefined)
+    assert.equal(server.queries.length, 1)
+
+    server.queries.length = 0
+    const projectResponse = await ask(
+      server,
+      'Which Teams participate in my TaskFlow project?',
+    )
+    assert.equal(projectResponse.status, 200)
+    const context = server.completions.at(-1)?.taskflowContext
+    assert.deepEqual(
+      context?.personalTeams?.map(({ team_name }) => team_name),
+      ['Nhóm 16'],
+    )
+    assert.equal(
+      context?.personalTeams?.some(
+        ({ team_name }) => team_name === 'Nhóm phát triển phần mềm',
+      ),
+      false,
+    )
+    assert.equal(context?.managedProjects?.[0]?.name, 'TaskFlow')
+    assert.equal(
+      context?.managedProjects?.[0]?.project_role,
+      'Project Manager',
+    )
+    assert.equal(
+      context?.projectParticipatingTeams?.[0]?.team_name,
+      'Nhóm phát triển phần mềm',
+    )
+    assert.equal(
+      context?.projectParticipatingTeams?.[0]?.project_member_count,
+      2,
+    )
+    assert.deepEqual(
+      context?.projectParticipatingTeams?.[0]?.project_members,
+      [
+        {
+          display_name: 'Project member 1',
+          project_team_role: 'Project Team Leader',
+        },
+        {
+          display_name: 'Project member 2',
+          project_team_role: 'Project Team Member',
+        },
+      ],
+    )
+    assert.deepEqual(context?.projectTeamMemberships, [])
   })
 
   it('does not query TaskFlow data for ordinary questions', async () => {

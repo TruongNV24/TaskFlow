@@ -2,16 +2,24 @@ import type { Pool } from 'pg'
 
 export interface TaskFlowContext {
   userWorkload?: {
+    total: number
+    completed: number
     incomplete: number
     overdue: number
     upcoming: number
     tasks: Array<Record<string, unknown>>
     taskDetailsTruncated: boolean
   }
-  projects?: Array<Record<string, unknown>>
-  projectsTruncated?: boolean
-  teams?: Array<Record<string, unknown>>
-  teamsTruncated?: boolean
+  accessibleProjects?: Array<Record<string, unknown>>
+  accessibleProjectsTruncated?: boolean
+  managedProjects?: Array<Record<string, unknown>>
+  managedProjectsTruncated?: boolean
+  personalTeams?: Array<Record<string, unknown>>
+  personalTeamsTruncated?: boolean
+  projectParticipatingTeams?: Array<Record<string, unknown>>
+  projectParticipatingTeamsTruncated?: boolean
+  projectTeamMemberships?: Array<Record<string, unknown>>
+  projectTeamMembershipsTruncated?: boolean
   notifications?: Array<Record<string, unknown>>
   notificationsTruncated?: boolean
 }
@@ -182,11 +190,21 @@ export async function retrieveTaskFlowContext(
     personal: boolean
     projects: boolean
     teams: boolean
+    projectTeams: boolean
     notifications: boolean
   },
 ): Promise<TaskFlowContext> {
-  const [userTasks, projects, teams, notifications] = await Promise.all([
+  const [
+    userTasks,
+    projects,
+    personalTeams,
+    teams,
+    projectTeamMemberships,
+    notifications,
+  ] = await Promise.all([
     scope.personal ? pool.query<{
+      total: number
+      completed: number
       incomplete: number
       overdue: number
       upcoming: number
@@ -194,6 +212,8 @@ export async function retrieveTaskFlowContext(
     }>(
       `${userTasksCte}
        SELECT
+         count(*)::integer AS total,
+         count(*) FILTER (WHERE user_status = 'done')::integer AS completed,
          count(*) FILTER (WHERE user_status NOT IN ('done', 'cancelled'))::integer AS incomplete,
          count(*) FILTER (
            WHERE user_status NOT IN ('done', 'cancelled') AND due_at < now()
@@ -245,7 +265,13 @@ export async function retrieveTaskFlowContext(
        SELECT project.id, project.name, project.status, project.start_date,
          project.due_at,
          project.project_manager_user_id = $1 AS is_project_manager,
-         counts.task_total AS active_task_count,
+         CASE
+           WHEN project.project_manager_user_id = $1 THEN 'Project Manager'
+           WHEN current_access.role = 'admin' THEN 'Project Admin'
+           WHEN current_access.role = 'member' THEN 'Project Member'
+           ELSE NULL
+         END AS project_role,
+         counts.task_total AS total_task_count,
          counts.task_completed AS completed_task_count,
          CASE WHEN counts.task_total = 0 THEN NULL
            ELSE round(counts.task_completed::numeric * 100 / counts.task_total)::integer
@@ -270,10 +296,19 @@ export async function retrieveTaskFlowContext(
              LIMIT 8
            ) task_row
          ), '[]'::json) AS incomplete_tasks,
-         count(*) OVER ()::integer AS total_count
+         count(*) OVER ()::integer AS total_count,
+         count(*) FILTER (
+           WHERE project.project_manager_user_id = $1
+         ) OVER ()::integer AS managed_project_count
        FROM accessible_projects project
+       LEFT JOIN project_access_memberships current_access
+         ON current_access.project_id = project.id
+         AND current_access.user_id = $1
+         AND current_access.left_at IS NULL
        CROSS JOIN LATERAL (
-         SELECT count(*)::integer AS task_total,
+         SELECT count(*) FILTER (
+             WHERE task.status <> 'cancelled'
+           )::integer AS task_total,
            count(*) FILTER (WHERE task.status = 'done')::integer AS task_completed,
            count(*) FILTER (WHERE task.status NOT IN ('done', 'cancelled'))::integer AS incomplete_count,
            count(*) FILTER (
@@ -293,6 +328,23 @@ export async function retrieveTaskFlowContext(
       [userId],
     ) : Promise.resolve(undefined),
     scope.teams ? pool.query<Record<string, unknown>>(
+      `SELECT team.id AS team_id, team.name AS team_name,
+        CASE membership.role
+          WHEN 'owner' THEN 'Team Owner'
+          WHEN 'admin' THEN 'Team Admin'
+          ELSE 'Team Member'
+        END AS personal_team_role,
+        count(*) OVER ()::integer AS total_count
+      FROM group_memberships membership
+      JOIN groups team ON team.id = membership.group_id
+        AND team.archived_at IS NULL
+      WHERE membership.user_id = $1
+        AND membership.left_at IS NULL
+      ORDER BY team.name, team.id
+      LIMIT 15`,
+      [userId],
+    ) : Promise.resolve(undefined),
+    scope.projectTeams ? pool.query<Record<string, unknown>>(
       `${accessibleProjectsCte},
        visible_project_teams AS (
          SELECT project.id AS project_id, project.group_id,
@@ -404,7 +456,10 @@ export async function retrieveTaskFlowContext(
        )
        SELECT project.id AS project_id, project.name AS project_name,
          team.id AS team_id, team.name AS team_name,
-         project_team.project_team_leader_user_id = $1 AS is_team_leader,
+         project_team.project_team_leader_user_id = $1 AS is_project_team_leader,
+         project_member_summary.member_count AS project_member_count,
+         project_member_summary.members AS project_members,
+         project_member_summary.member_count > 15 AS project_members_truncated,
          assignment_counts.pending_count,
          assignment_counts.completed_count,
          assignment_counts.assignment_total,
@@ -430,6 +485,31 @@ export async function retrieveTaskFlowContext(
          AND project_team.left_at IS NULL
        JOIN groups team ON team.id = project_team.team_id
          AND team.archived_at IS NULL
+       CROSS JOIN LATERAL (
+         SELECT count(*)::integer AS member_count,
+           COALESCE((
+             SELECT json_agg(member_row ORDER BY member_row.display_name)
+             FROM (
+               SELECT member.display_name,
+                 CASE
+                   WHEN member.id = project_team.project_team_leader_user_id
+                     THEN 'Project Team Leader'
+                   ELSE 'Project Team Member'
+                 END AS project_team_role
+               FROM project_team_members project_member
+               JOIN users member ON member.id = project_member.user_id
+               WHERE project_member.project_id = project.id
+                 AND project_member.team_id = project_team.team_id
+                 AND project_member.left_at IS NULL
+               ORDER BY member.display_name, member.id
+               LIMIT 15
+             ) member_row
+           ), '[]'::json) AS members
+         FROM project_team_members project_member
+         WHERE project_member.project_id = project.id
+           AND project_member.team_id = project_team.team_id
+           AND project_member.left_at IS NULL
+       ) project_member_summary
        CROSS JOIN LATERAL (
          SELECT count(DISTINCT task.id) FILTER (
              WHERE assignment.status = 'PENDING'
@@ -537,6 +617,35 @@ export async function retrieveTaskFlowContext(
        LIMIT 15`,
       [userId],
     ) : Promise.resolve(undefined),
+    scope.projectTeams ? pool.query<Record<string, unknown>>(
+      `${accessibleProjectsCte}
+      SELECT project.id AS project_id, project.name AS project_name,
+        team.id AS team_id, team.name AS team_name,
+        CASE
+          WHEN project_team.project_team_leader_user_id = $1
+            THEN 'Project Team Leader'
+          ELSE 'Project Team Member'
+        END AS project_team_role,
+        count(*) OVER ()::integer AS total_count
+      FROM accessible_projects project
+      JOIN project_teams project_team
+        ON project_team.project_id = project.id
+        AND project_team.left_at IS NULL
+      JOIN groups team ON team.id = project_team.team_id
+        AND team.archived_at IS NULL
+      JOIN project_team_members project_member
+        ON project_member.project_id = project.id
+        AND project_member.team_id = project_team.team_id
+        AND project_member.user_id = $1
+        AND project_member.left_at IS NULL
+      JOIN group_memberships personal_membership
+        ON personal_membership.group_id = project_team.team_id
+        AND personal_membership.user_id = project_member.user_id
+        AND personal_membership.left_at IS NULL
+      ORDER BY project.name, team.name, team.id
+      LIMIT 30`,
+      [userId],
+    ) : Promise.resolve(undefined),
     scope.notifications
       ? pool.query<Record<string, unknown>>(
           `SELECT type, payload, created_at,
@@ -554,15 +663,31 @@ export async function retrieveTaskFlowContext(
 
   const taskStats = userTasks?.rows[0]
   const totalProjects = Number(projects?.rows[0]?.total_count ?? 0)
-  const totalTeams = Number(teams?.rows[0]?.total_count ?? 0)
+  const totalManagedProjects = Number(
+    projects?.rows[0]?.managed_project_count ?? 0,
+  )
+  const projectTeamRows = teams?.rows ?? []
+  const totalProjectTeams = Number(projectTeamRows[0]?.total_count ?? 0)
+  const personalTeamRows = personalTeams?.rows ?? []
+  const totalPersonalTeams = Number(personalTeamRows[0]?.total_count ?? 0)
+  const projectTeamMembershipRows = projectTeamMemberships?.rows ?? []
+  const totalProjectTeamMemberships = Number(
+    projectTeamMembershipRows[0]?.total_count ?? 0,
+  )
   const taskDetails = taskStats?.tasks ?? []
   const notificationRows = notifications.rows
   const notificationTotal = Number(notificationRows[0]?.total_count ?? 0)
+  const accessibleProjectRows = projects?.rows ?? []
+  const managedProjectRows = accessibleProjectRows.filter(
+    (project) => project.is_project_manager === true,
+  )
 
   return {
     ...(scope.personal
       ? {
           userWorkload: {
+            total: taskStats?.total ?? 0,
+            completed: taskStats?.completed ?? 0,
             incomplete: taskStats?.incomplete ?? 0,
             overdue: taskStats?.overdue ?? 0,
             upcoming: taskStats?.upcoming ?? 0,
@@ -574,12 +699,30 @@ export async function retrieveTaskFlowContext(
       : {}),
     ...(projects
       ? {
-          projects: projects.rows,
-          projectsTruncated: totalProjects > projects.rows.length,
+          accessibleProjects: accessibleProjectRows,
+          accessibleProjectsTruncated:
+            totalProjects > accessibleProjectRows.length,
+          managedProjects: managedProjectRows,
+          managedProjectsTruncated:
+            totalManagedProjects > managedProjectRows.length,
         }
       : {}),
-    ...(teams
-      ? { teams: teams.rows, teamsTruncated: totalTeams > teams.rows.length }
+    ...(scope.teams || scope.projectTeams
+      ? {
+          personalTeams: personalTeamRows,
+          personalTeamsTruncated:
+            totalPersonalTeams > personalTeamRows.length,
+        }
+      : {}),
+    ...(scope.projectTeams
+      ? {
+          projectParticipatingTeams: projectTeamRows,
+          projectParticipatingTeamsTruncated:
+            totalProjectTeams > projectTeamRows.length,
+          projectTeamMemberships: projectTeamMembershipRows,
+          projectTeamMembershipsTruncated:
+            totalProjectTeamMemberships > projectTeamMembershipRows.length,
+        }
       : {}),
     ...(scope.notifications
       ? {

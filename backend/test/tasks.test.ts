@@ -709,7 +709,11 @@ describe('personal task API', () => {
   })
 
   it('accepts a due time on the same local calendar date with a UTC offset', async () => {
-    const dueAt = '2026-11-30T00:15:00+07:00'
+    const utcPlusSevenMinutes = 7 * 60
+    const localTomorrow = new Date(Date.now() + utcPlusSevenMinutes * 60_000)
+    localTomorrow.setUTCDate(localTomorrow.getUTCDate() + 1)
+    const startDate = localTomorrow.toISOString().slice(0, 10)
+    const dueAt = `${startDate}T00:15:00+07:00`
     const response = await fetch(`${server.baseUrl}/api/tasks`, {
       method: 'POST',
       headers: {
@@ -719,7 +723,7 @@ describe('personal task API', () => {
       },
       body: JSON.stringify({
         title: 'Same local-day schedule',
-        startDate: '2026-11-30',
+        startDate,
         dueAt,
       }),
     })
@@ -730,7 +734,7 @@ describe('personal task API', () => {
       .reverse()
       .find((query) => query.text.includes('INSERT INTO tasks'))
     assert.ok(insert)
-    assert.equal(insert.values[4], '2026-11-30')
+    assert.equal(insert.values[4], startDate)
     assert.equal(insert.values[5], dueAt)
   })
 

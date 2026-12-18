@@ -191,6 +191,20 @@ function createPool(state: State): Pool {
             }
           : { rows: [], rowCount: 0 }
       }
+      if (text.includes('SELECT id, parent_task_id, group_id FROM tasks')) {
+        const valid = [taskId, secondLevelTaskId].includes(String(values[0])) &&
+          String(values[1]) === projectId
+        return valid
+          ? {
+              rows: [{
+                id: String(values[0]),
+                parent_task_id: String(values[0]) === taskId ? null : taskId,
+                group_id: taskGroupId,
+              }],
+              rowCount: 1,
+            }
+          : { rows: [], rowCount: 0 }
+      }
       if (text.includes('SELECT id FROM tasks')) {
         const valid = [taskId, secondLevelTaskId].includes(String(values[0])) &&
           String(values[1]) === projectId
@@ -1395,8 +1409,11 @@ describe('Task Team Assignment APIs', () => {
     assert.equal(otherProjectInbox.status, 403)
   })
 
-  it('Project Team Leader assigns only valid Project Team Members', async () => {
+  it('validates Team Leader assignees on child tasks and preserves root responsibility', async () => {
+    server.state.assignmentStatus = 'IN_PROGRESS'
     server.state.rootTaskTeamLeaderId = users.leader.id
+    server.state.teamAssignees = []
+    server.state.teamAssigneeRows = []
     const memberCannotReassign = await requestAs(
       users.member.id,
       `/api/groups/${teamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
@@ -1421,7 +1438,7 @@ describe('Task Team Assignment APIs', () => {
 
     const invalid = await requestAs(
       users.leader.id,
-      `/api/groups/${teamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
+      `/api/groups/${teamId}/projects/${projectId}/tasks/${secondLevelTaskId}/team-assignees`,
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -1432,7 +1449,7 @@ describe('Task Team Assignment APIs', () => {
 
     const teamBMember = await requestAs(
       users.leader.id,
-      `/api/groups/${teamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
+      `/api/groups/${teamId}/projects/${projectId}/tasks/${secondLevelTaskId}/team-assignees`,
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -1444,7 +1461,7 @@ describe('Task Team Assignment APIs', () => {
     server.state.teamAssigneeRows = []
     server.state.teamAssignees = [users.leader.id]
     const removeLeader = await requestAs(
-      users.leader.id,
+      users.manager.id,
       `/api/groups/${teamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
       {
         method: 'PUT',
@@ -1457,7 +1474,7 @@ describe('Task Team Assignment APIs', () => {
 
     server.state.teamAssignees = []
     const valid = await requestAs(
-      users.leader.id,
+      users.manager.id,
       `/api/groups/${teamId}/projects/${projectId}/tasks/${taskId}/team-assignees`,
       {
         method: 'PUT',
