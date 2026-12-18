@@ -7,6 +7,31 @@ type MessageRole = 'user' | 'assistant'
 interface ChatMessage {
   role: MessageRole
   content: string
+  preview?: TaskPreview
+  createdTask?: CreatedTask
+  cancelled?: boolean
+}
+
+interface TaskPreview {
+  actionType: 'CREATE_PERSONAL_TASK'
+  title: string
+  description: string | null
+  dueAt: string | null
+  priority: 'low' | 'medium' | 'high' | 'urgent'
+  scope: 'personal'
+  validationStatus: 'valid' | 'missing_title' | 'invalid'
+  confirmationRequired: boolean
+  confirmationToken: string
+  validationMessages: string[]
+}
+
+interface CreatedTask {
+  id: string
+  title: string
+  description: string | null
+  due_at: string | null
+  priority: string
+  status: string
 }
 
 interface ApiError {
@@ -42,6 +67,9 @@ export default function AiChatWidget() {
   const [messages, setMessages] = useState<ChatMessage[]>([greeting])
   const [draft, setDraft] = useState('')
   const [isSending, setIsSending] = useState(false)
+  const [isActionExecuting, setIsActionExecuting] = useState(false)
+  const [editingConfirmationToken, setEditingConfirmationToken] = useState('')
+  const [pendingActionToken, setPendingActionToken] = useState('')
   const [isMinimized, setIsMinimized] = useState(false)
   const [greetingVisible, setGreetingVisible] = useState(
     () => sessionStorage.getItem('taskflow-ai-greeting-seen') !== 'true',
@@ -52,6 +80,11 @@ export default function AiChatWidget() {
   const messageListRef = useRef<HTMLDivElement>(null)
   const seenNotificationIds = useRef(new Set<string>())
   const closeTimer = useRef<number | null>(null)
+  const timezoneOffsetMinutes = useRef(0)
+
+  useEffect(() => {
+    timezoneOffsetMinutes.current = new Date().getTimezoneOffset()
+  }, [])
 
   useEffect(() => {
     if (!greetingVisible) {
@@ -194,12 +227,28 @@ export default function AiChatWidget() {
     setIsSending(true)
 
     try {
-      const response = await fetch('/api/ai/chat', {
+      const endpoint =
+        editingConfirmationToken ? '/api/ai/prepare' : '/api/ai/chat'
+      const response = await fetch(endpoint, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, history }),
+        body: JSON.stringify(
+          editingConfirmationToken
+            ? {
+                message,
+                pendingActionToken: editingConfirmationToken,
+                timezoneOffsetMinutes: timezoneOffsetMinutes.current,
+              }
+            : {
+                message,
+                history,
+                pendingActionToken: pendingActionToken || undefined,
+                timezoneOffsetMinutes: timezoneOffsetMinutes.current,
+              },
+        ),
       })
+      setEditingConfirmationToken('')
 
       if (!response.ok) {
         throw new Error(
@@ -207,14 +256,45 @@ export default function AiChatWidget() {
         )
       }
 
-      const result: { reply: string } = await response.json()
+      const result: {
+        reply: string
+        preview?: TaskPreview
+        pendingActionToken?: string
+        cancelled?: boolean
+        intent?: string
+      } = await response.json()
       if (typeof result.reply !== 'string' || !result.reply.trim()) {
         throw new Error('Trợ lý chưa thể tạo câu trả lời. Vui lòng thử lại.')
       }
+      const updatedToken =
+        editingConfirmationToken ||
+        (result.intent === 'EDIT_PENDING_PERSONAL_TASK'
+          ? pendingActionToken
+          : '')
       setMessages((current) => [
-        ...current,
-        { role: 'assistant', content: result.reply },
+        ...current.map((item) =>
+          updatedToken &&
+          item.preview?.confirmationToken === updatedToken
+            ? {
+                ...item,
+                content: 'Bản xem trước cũ đã hết hiệu lực. Hãy dùng bản cập nhật bên dưới.',
+                preview: undefined,
+              }
+            : item,
+        ),
+        {
+          role: 'assistant',
+          content: result.reply,
+          preview: result.preview?.confirmationToken ? result.preview : undefined,
+        },
       ])
+      if (result.cancelled) {
+        setPendingActionToken('')
+      } else if (result.pendingActionToken) {
+        setPendingActionToken(result.pendingActionToken)
+      } else if (result.preview?.confirmationToken) {
+        setPendingActionToken(result.preview.confirmationToken)
+      }
     } catch (sendError) {
       setError(
         sendError instanceof Error
@@ -224,6 +304,84 @@ export default function AiChatWidget() {
     } finally {
       setIsSending(false)
     }
+  }
+
+  async function confirmPreview(preview: TaskPreview) {
+    if (isActionExecuting) return
+    setIsActionExecuting(true)
+    setError('')
+    try {
+      const response = await fetch('/api/ai/confirm', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmationToken: preview.confirmationToken }),
+      })
+      const result = (await response.json().catch(() => ({}))) as {
+        reply?: string
+        task?: CreatedTask
+        message?: string
+      }
+      if (!response.ok) throw new Error(result.message ?? 'Không thể tạo công việc.')
+      if (!result.task) throw new Error('Máy chủ chưa xác nhận công việc đã được tạo.')
+      setMessages((current) =>
+        current.map((message) =>
+          message.preview?.confirmationToken === preview.confirmationToken
+            ? { role: 'assistant', content: result.reply ?? 'Đã tạo công việc.', createdTask: result.task, preview: undefined }
+            : message,
+        ),
+      )
+      window.dispatchEvent(new CustomEvent('taskflow-tasks-changed'))
+      setPendingActionToken('')
+    } catch (confirmError) {
+      setError(
+        confirmError instanceof Error
+          ? confirmError.message
+          : 'Không thể tạo công việc.',
+      )
+    } finally {
+      setIsActionExecuting(false)
+    }
+  }
+
+  async function cancelPreview(preview: TaskPreview) {
+    if (isActionExecuting) return
+    try {
+      const response = await fetch('/api/ai/cancel', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmationToken: preview.confirmationToken }),
+      })
+      if (!response.ok) {
+        throw new Error(
+          await getApiError(response, 'Không thể hủy tác vụ lúc này.'),
+        )
+      }
+      setMessages((current) =>
+        current.map((message) =>
+          message.preview?.confirmationToken === preview.confirmationToken
+            ? { role: 'assistant', content: 'Đã hủy. Công việc chưa được tạo.', cancelled: true, preview: undefined }
+            : message,
+        ),
+      )
+      setPendingActionToken('')
+    } catch {
+      setError('Không thể hủy tác vụ lúc này.')
+    }
+  }
+
+  function editPreview(preview: TaskPreview) {
+    setDraft('Change the pending task: ')
+    setEditingConfirmationToken(preview.confirmationToken)
+    setError('')
+    setMessages((current) => [
+      ...current,
+      {
+        role: 'assistant',
+        content: `Hãy nhập thông tin cần sửa cho công việc "${preview.title}".`,
+      },
+    ])
   }
 
   function handleInputKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -292,6 +450,39 @@ export default function AiChatWidget() {
                       <img className="ai-chat-message-avatar" src={aiMascot} alt="" />
                     )}
                     <p>{item.content}</p>
+                    {item.preview && (
+                      <div className="ai-chat-task-preview">
+                        <span className="ai-chat-task-preview__scope">Công việc cá nhân</span>
+                        <strong>{item.preview.title || 'Chưa có tên công việc'}</strong>
+                        {item.preview.description && <span>{item.preview.description}</span>}
+                        <dl>
+                          <div><dt>Hạn</dt><dd>{item.preview.dueAt ?? 'Không có'}</dd></div>
+                          <div><dt>Ưu tiên</dt><dd>{item.preview.priority}</dd></div>
+                        </dl>
+                        {item.preview.validationMessages.length > 0 && (
+                          <div className="ai-chat-task-preview__errors">
+                            {item.preview.validationMessages.map((message) => (
+                              <p key={message}>{message}</p>
+                            ))}
+                          </div>
+                        )}
+                        <div className="ai-chat-task-preview__actions">
+                          {item.preview.validationStatus === 'valid' && (
+                            <button type="button" disabled={isActionExecuting} onClick={() => void confirmPreview(item.preview!)}>
+                              {isActionExecuting ? 'Đang tạo…' : 'Xác nhận'}
+                            </button>
+                          )}
+                          <button type="button" disabled={isActionExecuting} onClick={() => editPreview(item.preview!)}>Sửa</button>
+                          <button type="button" disabled={isActionExecuting} onClick={() => void cancelPreview(item.preview!)}>Hủy</button>
+                        </div>
+                      </div>
+                    )}
+                    {item.createdTask && (
+                      <div className="ai-chat-task-created">
+                        <strong>Đã tạo: {item.createdTask.title}</strong>
+                        <a href="/my-tasks">Mở công việc của tôi</a>
+                      </div>
+                    )}
                   </div>
                 ))}
                 {!messages.some((item) => item.role === 'user') && (

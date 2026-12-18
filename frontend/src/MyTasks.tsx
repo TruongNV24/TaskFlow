@@ -897,6 +897,16 @@ export default function MyTasks({
     return () => controller.abort()
   }, [loadTasks, reloadKey])
 
+  useEffect(() => {
+    function handleTasksChanged() {
+      setReloadKey((value) => value + 1)
+    }
+    window.addEventListener('taskflow-tasks-changed', handleTasksChanged)
+    return () => {
+      window.removeEventListener('taskflow-tasks-changed', handleTasksChanged)
+    }
+  }, [])
+
   useEffect(() => () => {
     if (toastTimer.current) clearTimeout(toastTimer.current)
   }, [])

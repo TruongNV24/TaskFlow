@@ -5,7 +5,7 @@ import { after, before, describe, it } from 'node:test'
 import session from 'express-session'
 import type { Pool } from 'pg'
 import { createApp } from '../src/app.js'
-import type { AiChatRequest } from '../src/ai-chat-routes.js'
+import type { AiChatCompletion, AiChatRequest } from '../src/ai-chat-routes.js'
 import type { AuthService, AuthenticatedUser } from '../src/auth.js'
 
 const user: AuthenticatedUser = {
@@ -25,19 +25,46 @@ interface TestServer {
   cookie: string
   queries: QueryLog[]
   completions: AiChatRequest[]
+  taskInsertCount: number
   setQueryFailure(value: boolean): void
   close(): Promise<void>
 }
 
-async function startTestServer(): Promise<TestServer> {
+async function startTestServer(
+  aiChatComplete: AiChatCompletion = async () => 'Done',
+): Promise<TestServer> {
   const queries: QueryLog[] = []
   const completions: AiChatRequest[] = []
+  let taskInsertCount = 0
   let queryFailure = false
   const pool = {
     async query(text: string, values: unknown[] = []) {
       queries.push({ text, values })
       if (queryFailure) {
         throw new Error('Simulated TaskFlow context query failure.')
+      }
+      if (text.includes('INSERT INTO tasks')) {
+        taskInsertCount += 1
+        return {
+          rows: [{
+            id: `agent-task-${taskInsertCount}`,
+            title: values[0],
+            description: values[1],
+            status: values[2],
+            priority: values[3],
+            start_date: values[4],
+            due_at: values[5],
+            started_at: null,
+            completed_at: null,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            project_id: null,
+            parent_task_id: values[7],
+            child_count: 0,
+            labels: [],
+          }],
+          rowCount: 1,
+        }
       }
       if (text.includes('WITH eligible_tasks')) {
         return {
@@ -120,9 +147,10 @@ async function startTestServer(): Promise<TestServer> {
     authService,
     pool,
     sessionStore: new session.MemoryStore(),
+    aiChatRateLimitMax: 100,
     aiChatComplete: async (input) => {
       completions.push(input)
-      return 'Done'
+      return aiChatComplete(input)
     },
   })
 
@@ -147,6 +175,9 @@ async function startTestServer(): Promise<TestServer> {
     cookie,
     queries,
     completions,
+    get taskInsertCount() {
+      return taskInsertCount
+    },
     setQueryFailure(value) {
       queryFailure = value
     },
@@ -166,6 +197,22 @@ async function ask(server: TestServer, message: string) {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ message, history: [] }),
+  })
+}
+
+async function postAi(
+  server: TestServer,
+  path: string,
+  body: Record<string, unknown>,
+) {
+  return fetch(`${server.baseUrl}/api/ai/${path}`, {
+    method: 'POST',
+    headers: {
+      Origin: frontendOrigin,
+      Cookie: server.cookie,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
   })
 }
 
@@ -290,5 +337,189 @@ describe('AI TaskFlow context', () => {
     } finally {
       server.setQueryFailure(false)
     }
+  })
+})
+
+describe('AI personal task Agent', () => {
+  let server: TestServer
+
+  before(async () => {
+    server = await startTestServer()
+  })
+
+  after(async () => {
+    await server.close()
+  })
+
+  it('asks for a missing title and continues the same pending action when supplied', async () => {
+    const first = await ask(server, 'Tạo công việc cá nhân cho tôi')
+    const clarification = await first.json()
+    assert.equal(first.status, 200)
+    assert.equal(clarification.intent, 'CREATE_PERSONAL_TASK')
+    assert.equal(clarification.preview, undefined)
+    assert.match(clarification.reply, /tên công việc/i)
+    assert.equal(server.taskInsertCount, 0)
+    assert.equal(typeof clarification.pendingActionToken, 'string')
+
+    const followUp = await postAi(server, 'chat', {
+      message: 'Test Agent 1',
+      history: [],
+      pendingActionToken: clarification.pendingActionToken,
+    })
+    const result = await followUp.json()
+    assert.equal(result.intent, 'EDIT_PENDING_PERSONAL_TASK')
+    assert.equal(result.preview.title, 'Test Agent 1')
+    assert.equal(result.preview.validationStatus, 'valid')
+    assert.equal(server.taskInsertCount, 0)
+  })
+
+  it('recognizes a general request to create a task and asks for its title', async () => {
+    const response = await ask(server, 'Tôi muốn bạn tạo công việc.')
+    const result = await response.json()
+
+    assert.equal(response.status, 200)
+    assert.equal(result.intent, 'CREATE_PERSONAL_TASK')
+    assert.equal(result.preview, undefined)
+    assert.equal(typeof result.pendingActionToken, 'string')
+    assert.match(result.reply, /tên công việc/i)
+    assert.equal(server.taskInsertCount, 0)
+  })
+
+  it('does not accept a generic command phrase as a title from Gemini output', async () => {
+    const modelServer = await startTestServer(async () =>
+      JSON.stringify({ title: 'Tạo công việc cá nhân cho tôi' }),
+    )
+    try {
+      const response = await ask(modelServer, 'Tạo công việc cá nhân cho tôi')
+      const result = await response.json()
+      assert.equal(result.intent, 'CREATE_PERSONAL_TASK')
+      assert.equal(result.preview, undefined)
+      assert.match(result.reply, /tên công việc/i)
+      assert.equal(modelServer.taskInsertCount, 0)
+    } finally {
+      await modelServer.close()
+    }
+  })
+
+  it('routes a complete Vietnamese request into a structured preview', async () => {
+    const response = await ask(
+      server,
+      'Tạo công việc cá nhân: Test Agent 1, hạn 12 giờ ngày mai, mức độ ưu tiên thấp.',
+    )
+    const result = await response.json()
+
+    assert.equal(response.status, 200)
+    assert.equal(result.intent, 'CREATE_PERSONAL_TASK')
+    assert.equal(result.preview.title, 'Test Agent 1')
+    assert.equal(result.preview.priority, 'low')
+    assert.equal(result.preview.validationStatus, 'valid')
+    assert.match(result.preview.dueAt, /^\d{4}-\d{2}-\d{2}T/)
+    assert.equal(new Date(result.preview.dueAt).getUTCHours(), 12)
+    assert.equal(server.taskInsertCount, 0)
+  })
+
+  it('routes English personal task requests into structured previews', async () => {
+    const response = await ask(
+      server,
+      'Create a personal task named "Review API" with priority low.',
+    )
+    const result = await response.json()
+
+    assert.equal(response.status, 200)
+    assert.equal(result.intent, 'CREATE_PERSONAL_TASK')
+    assert.equal(result.preview.title, 'Review API')
+    assert.equal(result.preview.priority, 'low')
+    assert.equal(result.preview.validationStatus, 'valid')
+  })
+
+  it('asks for clarification instead of guessing ambiguous or invalid dates', async () => {
+    for (const [message, expected] of [
+      ['Tạo công việc: Check date, hạn 03/04/2027.', /chưa rõ/i],
+      ['Tạo công việc: Check date, hạn 31/02/2027.', /không hợp lệ/i],
+    ] as const) {
+      const response = await ask(server, message)
+      const result = await response.json()
+      assert.equal(response.status, 200)
+      assert.equal(result.preview, undefined)
+      assert.equal(typeof result.pendingActionToken, 'string')
+      assert.match(result.reply, expected)
+    }
+    assert.equal(server.taskInsertCount, 0)
+  })
+
+  it('edits the title, due date, and priority of a pending preview and rejects its old token', async () => {
+    const first = await ask(server, 'Create a personal task named "Old title".')
+    const prepared = await first.json()
+    const oldToken = prepared.preview.confirmationToken
+
+    const edited = await postAi(server, 'prepare', {
+      message:
+        'Change the pending task: tên công việc là Test Agent 1, hạn từ bây giờ cho tới ngày mai, ưu tiên thấp',
+      pendingActionToken: oldToken,
+      timezoneOffsetMinutes: 0,
+    })
+    const updated = await edited.json()
+
+    assert.equal(edited.status, 200)
+    assert.equal(updated.intent, 'EDIT_PENDING_PERSONAL_TASK')
+    assert.equal(updated.preview.title, 'Test Agent 1')
+    assert.equal(updated.preview.priority, 'low')
+    assert.equal(updated.preview.validationStatus, 'valid')
+    assert.notEqual(updated.preview.confirmationToken, oldToken)
+    assert.ok(Date.parse(updated.preview.dueAt) > Date.now())
+
+    const oldConfirmation = await postAi(server, 'confirm', {
+      confirmationToken: oldToken,
+    })
+    assert.equal(oldConfirmation.status, 410)
+  })
+
+  it('cancels a pending action without inserting a task', async () => {
+    const first = await ask(server, 'Create a personal task named "Cancel me".')
+    const prepared = await first.json()
+    const cancelled = await postAi(server, 'cancel', {
+      confirmationToken: prepared.preview.confirmationToken,
+    })
+    assert.equal(cancelled.status, 200)
+    assert.equal((await cancelled.json()).cancelled, true)
+    const confirm = await postAi(server, 'confirm', {
+      confirmationToken: prepared.preview.confirmationToken,
+    })
+    assert.equal(confirm.status, 410)
+    assert.equal(server.taskInsertCount, 0)
+  })
+
+  it('creates exactly one task after confirmation and rejects replay', async () => {
+    const first = await ask(server, 'Create a personal task named "Confirm once".')
+    const prepared = await first.json()
+    const token = prepared.preview.confirmationToken
+    const confirmed = await postAi(server, 'confirm', { confirmationToken: token })
+    assert.equal(confirmed.status, 201)
+    const created = await confirmed.json()
+    assert.equal(created.task.title, 'Confirm once')
+    assert.equal(server.taskInsertCount, 1)
+
+    const replay = await postAi(server, 'confirm', { confirmationToken: token })
+    assert.equal(replay.status, 410)
+    assert.equal(server.taskInsertCount, 1)
+  })
+
+  it('preserves read-only routing and refuses project or Team creation', async () => {
+    server.queries.length = 0
+    const readOnly = await ask(server, 'How many tasks do I need to complete?')
+    assert.equal(readOnly.status, 200)
+    assert.equal(server.queries.length, 1)
+
+    for (const message of [
+      'Create a project called Release',
+      'Tạo nhóm mới tên Engineering',
+      'Create a task in my project',
+    ]) {
+      const response = await ask(server, message)
+      const result = await response.json()
+      assert.equal(result.intent, 'UNSUPPORTED_ACTION')
+      assert.equal(result.preview, undefined)
+    }
+    assert.equal(server.taskInsertCount, 1)
   })
 })

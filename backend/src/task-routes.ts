@@ -43,7 +43,7 @@ interface TaskRow {
   total_count?: string
 }
 
-interface TaskInput {
+export interface TaskInput {
   title?: string
   description?: string | null
   status?: TaskStatus
@@ -58,7 +58,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function parseTaskInput(
+export function parseTaskInput(
   body: unknown,
   partial: boolean,
 ): { input?: TaskInput; message?: string } {
@@ -153,6 +153,75 @@ function parseTaskInput(
   }
 
   return { input }
+}
+
+export async function createPersonalTask(
+  pool: Pool,
+  ownerId: string,
+  input: TaskInput,
+): Promise<{ task?: TaskRow; status: number; error: string; message: string }> {
+  const timeError = taskTimeValidationError(input)
+  if (timeError) {
+    return { status: 400, error: 'invalid_task_time', message: timeError }
+  }
+  if (input.projectId !== undefined) {
+    return {
+      status: 400,
+      error: 'invalid_task_project',
+      message: 'Hãy tạo công việc thuộc dự án từ trang dự án.',
+    }
+  }
+  if (input.parentTaskId) {
+    const parent = await pool.query(
+      `SELECT id FROM tasks
+       WHERE id = $1 AND owner_user_id = $2
+         AND group_id IS NULL AND project_id IS NULL
+         AND archived_at IS NULL`,
+      [input.parentTaskId, ownerId],
+    )
+    if (!parent.rows[0]) {
+      return {
+        status: 400,
+        error: 'invalid_task_parent',
+        message: 'Công việc cha phải là công việc cá nhân đang hoạt động.',
+      }
+    }
+  }
+  const result = await pool.query<TaskRow>(
+    `INSERT INTO tasks (
+       title, description, status, priority, start_date, due_at,
+       started_at, completed_at,
+       created_by_user_id, owner_user_id, parent_task_id
+     )
+     VALUES (
+       $1, $2, $3, $4, $5::date, $6,
+       CASE WHEN $3 = 'in_progress' THEN now() ELSE NULL END,
+       CASE WHEN $3 = 'done' THEN now() ELSE NULL END,
+       $7, $7, $8
+     )
+     RETURNING id, title, description, status, priority, start_date,
+       started_at, due_at, completed_at, created_at, updated_at,
+       project_id, parent_task_id,
+       (SELECT count(*)::integer FROM tasks child
+        WHERE child.parent_task_id = tasks.id AND child.archived_at IS NULL) AS child_count,
+       '[]'::json AS labels`,
+    [
+      input.title,
+      input.description ?? null,
+      input.status ?? 'todo',
+      input.priority ?? 'medium',
+      input.startDate ?? null,
+      input.dueAt ?? null,
+      ownerId,
+      input.parentTaskId ?? null,
+    ],
+  )
+  return {
+    task: result.rows[0],
+    status: 201,
+    error: '',
+    message: '',
+  }
 }
 
 function parseProjectInput(
@@ -1082,64 +1151,15 @@ export function createTaskRouter(
         return
       }
       const input = parsed.input
-      const timeError = taskTimeValidationError(input)
-      if (timeError) {
-        response.status(400).json({ error: 'invalid_task_time', message: timeError })
-        return
-      }
-      if (input.projectId !== undefined) {
-        response.status(400).json({
-          error: 'invalid_task_project',
-          message: 'Hãy tạo công việc thuộc dự án từ trang dự án.',
+      const created = await createPersonalTask(pool, ownerId, input)
+      if (!created.task) {
+        response.status(created.status).json({
+          error: created.error,
+          message: created.message,
         })
         return
       }
-      if (input.parentTaskId) {
-        const parent = await pool.query(
-          `SELECT id FROM tasks
-           WHERE id = $1 AND owner_user_id = $2
-             AND group_id IS NULL AND project_id IS NULL
-             AND archived_at IS NULL`,
-          [input.parentTaskId, ownerId],
-        )
-        if (!parent.rows[0]) {
-          response.status(400).json({
-            error: 'invalid_task_parent',
-            message: 'Công việc cha phải là công việc cá nhân đang hoạt động.',
-          })
-          return
-        }
-      }
-      const result = await pool.query<TaskRow>(
-        `INSERT INTO tasks (
-           title, description, status, priority, start_date, due_at,
-           started_at, completed_at,
-           created_by_user_id, owner_user_id, parent_task_id
-         )
-         VALUES (
-           $1, $2, $3, $4, $5::date, $6,
-           CASE WHEN $3 = 'in_progress' THEN now() ELSE NULL END,
-           CASE WHEN $3 = 'done' THEN now() ELSE NULL END,
-           $7, $7, $8
-         )
-         RETURNING id, title, description, status, priority, start_date,
-           started_at, due_at, completed_at, created_at, updated_at,
-           project_id, parent_task_id,
-           (SELECT count(*)::integer FROM tasks child
-            WHERE child.parent_task_id = tasks.id AND child.archived_at IS NULL) AS child_count,
-           '[]'::json AS labels`,
-        [
-          input.title,
-          input.description ?? null,
-          input.status ?? 'todo',
-          input.priority ?? 'medium',
-          input.startDate ?? null,
-          input.dueAt ?? null,
-          ownerId,
-          input.parentTaskId ?? null,
-        ],
-      )
-      response.status(201).json({ task: result.rows[0] })
+      response.status(201).json({ task: created.task })
     }),
   )
 
