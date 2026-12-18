@@ -8,7 +8,11 @@ import type { AuthService } from './auth.js'
 import { createRequireAuth } from './auth-routes.js'
 import {
   createPersonalTask,
+  findPersonalTasksForAgent,
   parseTaskInput,
+  updatePersonalTaskForAgent,
+  type PersonalTaskAgentChanges,
+  type PersonalTaskAgentRecord,
   type TaskInput,
 } from './task-routes.js'
 import { taskTimeValidationError } from './task-time.js'
@@ -275,11 +279,12 @@ export type AiIntent =
   | 'GENERAL_CHAT'
   | 'READ_ONLY_QUERY'
   | 'CREATE_PERSONAL_TASK'
+  | 'UPDATE_PERSONAL_TASK'
   | 'EDIT_PENDING_PERSONAL_TASK'
   | 'CANCEL_PENDING_ACTION'
   | 'UNSUPPORTED_ACTION'
 
-export interface PersonalTaskPreview {
+interface PersonalTaskCreatePreview {
   actionType: 'CREATE_PERSONAL_TASK'
   title: string
   description: string | null
@@ -292,14 +297,55 @@ export interface PersonalTaskPreview {
   validationMessages: string[]
 }
 
-interface PendingPersonalAction {
+interface PersonalTaskValues {
+  title: string
+  description: string | null
+  dueAt: string | null
+  priority: 'low' | 'medium' | 'high' | 'urgent'
+}
+
+interface PersonalTaskUpdatePreview {
+  actionType: 'UPDATE_PERSONAL_TASK'
+  taskId: string
+  currentValues: PersonalTaskValues
+  proposedValues: PersonalTaskValues
+  changedFields: Array<keyof PersonalTaskValues>
+  confirmationRequired: true
+  confirmationToken: string
+}
+
+export type PersonalTaskPreview =
+  | PersonalTaskCreatePreview
+  | PersonalTaskUpdatePreview
+
+interface PendingPersonalTaskCreate {
+  kind: 'create'
   userId: string
   input: TaskInput
-  preview?: PersonalTaskPreview
+  preview?: PersonalTaskCreatePreview
   waitingFor?: 'title' | 'dueAt'
   expiresAt: number
   used: boolean
 }
+
+interface PendingPersonalTaskUpdate {
+  kind: 'update'
+  userId: string
+  taskId?: string
+  task?: PersonalTaskAgentRecord
+  candidates?: PersonalTaskAgentRecord[]
+  changes: PersonalTaskAgentChanges
+  invalidDueDate?: boolean
+  ambiguousDueDate?: boolean
+  preview?: PersonalTaskUpdatePreview
+  waitingFor?: 'target' | 'selection' | 'changes' | 'dueAt'
+  expiresAt: number
+  used: boolean
+}
+
+type PendingPersonalAction =
+  | PendingPersonalTaskCreate
+  | PendingPersonalTaskUpdate
 
 const pendingPersonalActions = new Map<string, PendingPersonalAction>()
 const pendingActionTtlMs = 10 * 60 * 1000
@@ -317,17 +363,32 @@ function detectAiIntent(message: string, hasPendingAction = false): AiIntent {
   ) {
     return hasPendingAction ? 'CANCEL_PENDING_ACTION' : 'GENERAL_CHAT'
   }
+  const explicitPendingEdit =
+    hasPendingAction &&
+    /\b(change|edit|update|correct|modify)\b.{0,50}\b(pending|preview)\b|(?:đổi|sửa|chỉnh).{0,50}(?:bản xem trước|công việc đang chờ|preview)/i.test(
+      message,
+    )
+  if (explicitPendingEdit) return 'EDIT_PENDING_PERSONAL_TASK'
   if (
     hasPendingAction &&
-    (/\b(change|edit|update|correct|modify)\b.{0,50}\b(pending|preview|task|due|title|priority)\b|(?:đổi|sửa|chỉnh).{0,50}(?:công việc|nhiệm vụ|hạn|tên|ưu tiên)/i.test(
+    /(?:tên\s+công\s+việc|title|due\s+date|hạn|priority|ưu\s+tiên|description|mô\s+tả)\s*(?:là|is|:|=|to|thành|thành:)|ưu\s+tiên\s+(?:thấp|cao|trung\s+bình|low|medium|high)|(?:hạn|due\s+date).{0,30}(?:ngày\s+mai|tomorrow|\d{1,2}[/-]\d{1,2})/i.test(
       message,
-    ) ||
-      /(?:tên\s+công\s+việc|title|due\s+date|hạn|priority|ưu\s+tiên)\s*(?:là|is|:|=)|ưu\s+tiên\s+(?:thấp|cao|trung\s+bình|low|medium|high)|(?:hạn|due\s+date).{0,30}(?:ngày\s+mai|tomorrow|\d{1,2}[/-]\d{1,2})/i.test(
-      message,
-    ))
+    )
   ) {
     return 'EDIT_PENDING_PERSONAL_TASK'
   }
+
+  const isPersonalTaskUpdate =
+    /\b(?:update|modify|change)\b.{0,100}\b(?:task|title|description|priority|deadline|due date)\b|^\s*(?:please\s+)?(?:update|modify|change)\s+.{1,120}[:,]\s*(?:rename|change|set|update|priority|description|deadline|due date)\b|^\s*(?:cập nhật|chỉnh sửa|đổi|sửa)\s+.{1,120}[:,]\s*(?:đổi|sửa|chỉnh|đặt|cập nhật|thay|ưu\s+tiên|hạn|mô\s+tả|mức)\b|(?:cập nhật|chỉnh sửa|đổi|sửa).{0,100}(?:công việc|nhiệm vụ)\b/i.test(
+      message,
+    )
+  if (
+    isPersonalTaskUpdate &&
+    /\b(?:project|team)\b|(?:dự án|nhóm)/i.test(message)
+  ) {
+    return 'UNSUPPORTED_ACTION'
+  }
+  if (isPersonalTaskUpdate) return 'UPDATE_PERSONAL_TASK'
   if (
     /\b(create|make|add)\b.{0,50}\b(project|team)\b|(?:tạo|thêm|lập).{0,50}(?:dự án|nhóm)\b/i.test(
       message,
@@ -467,12 +528,12 @@ function parseNaturalDueDate(
     return { invalidDate: true }
   }
   const time =
-    /\b(\d{1,2})(?::(\d{2}))?\s*(?:o'clock|hours?)\b|(\d{1,2})(?::(\d{2}))?\s*giờ/i.exec(
+    /\b(\d{1,2})(?::(\d{2}))?\s*(?:o'clock|hours?)\b|(\d{1,2})(?::(\d{2}))?\s*giờ|\b(?:at\s+)?(\d{1,2}):(\d{2})\b/i.exec(
       message,
     )
   if (time) {
-    hour = Number(time[1] ?? time[3])
-    minute = Number(time[2] ?? time[4] ?? 0)
+    hour = Number(time[1] ?? time[3] ?? time[5])
+    minute = Number(time[2] ?? time[4] ?? time[6] ?? 0)
   }
   if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
     return { invalidDate: true }
@@ -545,6 +606,121 @@ function extractPersonalTaskLocally(
   }
 }
 
+function extractPersonalTaskTarget(message: string): string | undefined {
+  const taskId =
+    /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/i.exec(
+      message,
+    )
+  if (taskId) return taskId[0]
+
+  const target = /^\s*(?:please\s+)?(?:update|change|modify|cập nhật|chỉnh sửa|đổi|sửa)\s+(?:my\s+)?(?:(?:personal|cá nhân)\s+)?(?:(?:task|công việc|nhiệm vụ)\s+)?["']?(.+?)["']?\s*[:,]\s*(?=(?:rename|change|set|update|priority|description|deadline|due date|đổi|chỉnh|thay|cập nhật|ưu\s+tiên|hạn|mô\s+tả|mức)\b)/i.exec(
+    message,
+  )
+  if (!target?.[1]) return undefined
+  const cleaned = target[1].trim().replace(/^(?:task|công việc|nhiệm vụ)\s+/i, '')
+  return cleaned.replace(/^["']|["']$/g, '').trim() || undefined
+}
+
+interface ExtractedPersonalTaskChanges {
+  changes: PersonalTaskAgentChanges
+  invalidDueDate?: boolean
+  ambiguousDueDate?: boolean
+  requestedDueDate?: boolean
+}
+
+function extractPersonalTaskChanges(
+  message: string,
+  timezoneOffsetMinutes: number,
+  expectDueDate = false,
+): ExtractedPersonalTaskChanges {
+  const changes: PersonalTaskAgentChanges = {}
+  const title =
+    /(?:rename(?:\s+(?:it|the task))?\s+to|(?:set|change)\s+(?:the\s+)?title\s+to|(?:đổi|đặt)\s+tên(?:\s+công\s+việc)?\s+(?:thành|là))\s*["']([^"']{1,200})["']/i.exec(
+      message,
+    ) ??
+    /(?:rename(?:\s+(?:it|the task))?\s+to|(?:set|change)\s+(?:the\s+)?title\s+to|(?:đổi|đặt)\s+tên(?:\s+công\s+việc)?\s+(?:thành|là))\s+([^,;\n.]+?)(?=\s*,?\s*(?:and\s+)?(?:change|set|update|priority|due|deadline|description|hạn|ưu tiên|mô tả)\b|[,;\n.]|$)/i.exec(
+      message,
+    )
+  if (title?.[1]?.trim()) changes.title = title[1].trim()
+
+  const description =
+    /(?:change|set|update)\s+(?:the\s+)?description\s+to\s*(['"])(.*?)\1|(?:đổi|cập nhật|đặt)\s+mô\s+tả\s+(?:thành|là)\s*(['"])(.*?)\3/i.exec(
+      message,
+    )
+  if (description) {
+    changes.description = (description[2] ?? description[4] ?? '').trim()
+  } else {
+    const unquotedDescription =
+      /(?:change|set|update)\s+(?:the\s+)?description\s+to\s+(.+?)(?=\s*,?\s*(?:and\s+)?(?:change|set|update|priority|due|deadline)\b|[,;\n.]|$)|(?:đổi|cập nhật|đặt)\s+mô\s+tả\s+(?:thành|là)\s+(.+?)(?=\s*,?\s*(?:và\s+)?(?:đổi|cập nhật|đặt|hạn|ưu\s+tiên)\b|[,;\n.]|$)/i.exec(
+        message,
+      )
+    if (unquotedDescription) {
+      changes.description = (unquotedDescription[1] ?? unquotedDescription[2]).trim()
+    }
+  }
+  if (
+    changes.description === undefined &&
+    /(?:clear|remove|delete)\s+(?:the\s+)?description|(?:xóa|bỏ)\s+mô\s+tả/i.test(
+      message,
+    )
+  ) {
+    changes.description = null
+  }
+
+  const priority =
+    /\b(?:priority|priorit(?:y|ise|ize))\s*(?:to|is|=)?\s*(urgent|high|medium|low)\b|(?:ưu\s+tiên|mức\s+độ\s+(?:ưu\s+tiên\s+)?)\s*(?:là|:|=)?\s*(thấp|cao|trung\s+bình|khẩn\s+cấp)/i.exec(
+      message,
+    )
+  if (priority) {
+    const raw = priority[1] ?? priority[2]
+    changes.priority = normalizePriority(raw)
+  }
+
+  const requestedDueDate =
+    expectDueDate ||
+    /\b(?:due(?:\s+date)?|deadline)\b|hạn(?:\s+(?:hoàn\s+thành|công\s+việc))?/i.test(
+      message,
+    )
+  if (requestedDueDate) {
+    if (
+      /\b(?:clear|remove|delete)\s+(?:the\s+)?(?:due\s+date|deadline)|(?:xóa|bỏ|gỡ)\s+(?:hạn|thời hạn)/i.test(
+        message,
+      )
+    ) {
+      changes.dueAt = null
+    } else {
+      const parsed = parseNaturalDueDate(message, timezoneOffsetMinutes)
+      if (parsed.dueAt) {
+        changes.dueAt = parsed.dueAt
+      } else {
+        return {
+          changes,
+          requestedDueDate: true,
+          invalidDueDate: parsed.invalidDate || !parsed.ambiguousDate,
+          ambiguousDueDate: parsed.ambiguousDate,
+        }
+      }
+    }
+  }
+
+  return { changes, requestedDueDate }
+}
+
+function taskDateValue(value: Date | string | null): string | null {
+  if (value === null) return null
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null
+}
+
+function taskValues(task: PersonalTaskAgentRecord): PersonalTaskValues {
+  return {
+    title: task.title,
+    description: task.description,
+    dueAt: taskDateValue(task.due_at),
+    priority: task.priority,
+  }
+}
+
 export function createAiChatRouter(
   authService: AuthService,
   cookieOptions: {
@@ -580,7 +756,7 @@ export function createAiChatRouter(
   async function preparePersonalTask(
     userId: string,
     message: string,
-    existing?: PendingPersonalAction,
+    existing?: PendingPersonalTaskCreate,
     timezoneOffsetMinutes = 0,
   ): Promise<{
     status: number
@@ -700,7 +876,7 @@ export function createAiChatRouter(
       }
     }
     const confirmationToken = randomBytes(24).toString('base64url')
-    let preview: PersonalTaskPreview | undefined
+    let preview: PersonalTaskCreatePreview | undefined
     const waitingFor =
       status === 'missing_title'
         ? 'title'
@@ -722,6 +898,7 @@ export function createAiChatRouter(
       }
     }
     const pending: PendingPersonalAction = {
+      kind: 'create',
       userId,
       input,
       ...(preview ? { preview } : {}),
@@ -739,6 +916,270 @@ export function createAiChatRouter(
     return {
       status: 200,
       intent,
+      reply,
+      ...(preview ? { preview } : {}),
+      pendingActionToken: confirmationToken,
+    }
+  }
+
+  async function preparePersonalTaskUpdate(
+    userId: string,
+    message: string,
+    existing?: PendingPersonalTaskUpdate,
+    timezoneOffsetMinutes = 0,
+  ): Promise<{
+    status: number
+    intent: AiIntent
+    reply: string
+    preview?: PersonalTaskPreview
+    pendingActionToken: string
+  }> {
+    if (!options.pool) {
+      return {
+        status: 503,
+        intent: 'UPDATE_PERSONAL_TASK',
+        reply: 'Không thể tìm công việc lúc này. Vui lòng thử lại sau.',
+        pendingActionToken: '',
+      }
+    }
+    const extracted = extractPersonalTaskChanges(
+      message,
+      timezoneOffsetMinutes,
+      existing?.waitingFor === 'dueAt',
+    )
+    const carriedChanges: PersonalTaskAgentChanges = {
+      ...(existing?.changes ?? {}),
+      ...extracted.changes,
+    }
+
+    let task = existing?.task
+    let candidates = existing?.candidates
+    let target: string | undefined
+    if (!task) {
+      if (candidates) {
+        const selectedId =
+          /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/i.exec(
+            message,
+          )?.[0]
+        task = selectedId
+          ? candidates.find((candidate) => candidate.id === selectedId)
+          : undefined
+        if (!task) {
+          const confirmationToken = randomBytes(24).toString('base64url')
+          const pending: PendingPersonalTaskUpdate = {
+            kind: 'update',
+            userId,
+            candidates,
+            changes: carriedChanges,
+            invalidDueDate:
+              extracted.invalidDueDate ?? existing?.invalidDueDate,
+            ambiguousDueDate:
+              extracted.ambiguousDueDate ?? existing?.ambiguousDueDate,
+            waitingFor: 'selection',
+            expiresAt: Date.now() + pendingActionTtlMs,
+            used: false,
+          }
+          pendingPersonalActions.set(confirmationToken, pending)
+          return {
+            status: 200,
+            intent: 'UPDATE_PERSONAL_TASK',
+            reply: `Có nhiều công việc trùng tên. Vui lòng chọn đúng công việc bằng ID:\n${candidates
+              .map((candidate) => `${candidate.title} — ${candidate.id}`)
+              .join('\n')}`,
+            pendingActionToken: confirmationToken,
+          }
+        }
+      } else {
+        target = extractPersonalTaskTarget(message)
+        if (!target && existing?.waitingFor === 'target') {
+          target = message.trim()
+        }
+        if (!target) {
+          const confirmationToken = randomBytes(24).toString('base64url')
+          pendingPersonalActions.set(confirmationToken, {
+            kind: 'update',
+            userId,
+            changes: carriedChanges,
+            invalidDueDate:
+              extracted.invalidDueDate ?? existing?.invalidDueDate,
+            ambiguousDueDate:
+              extracted.ambiguousDueDate ?? existing?.ambiguousDueDate,
+            waitingFor: 'target',
+            expiresAt: Date.now() + pendingActionTtlMs,
+            used: false,
+          })
+          return {
+            status: 200,
+            intent: 'UPDATE_PERSONAL_TASK',
+            reply: 'Bạn muốn cập nhật công việc cá nhân nào? Vui lòng cho biết tên hoặc ID.',
+            pendingActionToken: confirmationToken,
+          }
+        }
+        candidates = await findPersonalTasksForAgent(options.pool, userId, target)
+        if (candidates.length === 0) {
+          const confirmationToken = randomBytes(24).toString('base64url')
+          pendingPersonalActions.set(confirmationToken, {
+            kind: 'update',
+            userId,
+            changes: carriedChanges,
+            invalidDueDate:
+              extracted.invalidDueDate ?? existing?.invalidDueDate,
+            ambiguousDueDate:
+              extracted.ambiguousDueDate ?? existing?.ambiguousDueDate,
+            waitingFor: 'target',
+            expiresAt: Date.now() + pendingActionTtlMs,
+            used: false,
+          })
+          return {
+            status: 200,
+            intent: 'UPDATE_PERSONAL_TASK',
+            reply: `Không tìm thấy công việc cá nhân "${target}". Vui lòng kiểm tra tên hoặc ID.`,
+            pendingActionToken: confirmationToken,
+          }
+        }
+        if (candidates.length > 1) {
+          const confirmationToken = randomBytes(24).toString('base64url')
+          pendingPersonalActions.set(confirmationToken, {
+            kind: 'update',
+            userId,
+            candidates,
+            changes: carriedChanges,
+            invalidDueDate:
+              extracted.invalidDueDate ?? existing?.invalidDueDate,
+            ambiguousDueDate:
+              extracted.ambiguousDueDate ?? existing?.ambiguousDueDate,
+            waitingFor: 'selection',
+            expiresAt: Date.now() + pendingActionTtlMs,
+            used: false,
+          })
+          return {
+            status: 200,
+            intent: 'UPDATE_PERSONAL_TASK',
+            reply: `Có nhiều công việc trùng tên. Vui lòng chọn đúng công việc bằng ID:\n${candidates
+              .map((candidate) => `${candidate.title} — ${candidate.id}`)
+              .join('\n')}`,
+            pendingActionToken: confirmationToken,
+          }
+        }
+        task = candidates[0]
+      }
+    }
+    if (!task) {
+      return {
+        status: 409,
+        intent: 'UPDATE_PERSONAL_TASK',
+        reply: 'Không thể xác định công việc cần cập nhật. Vui lòng bắt đầu lại.',
+        pendingActionToken: '',
+      }
+    }
+
+    const changes = carriedChanges
+    let waitingFor: PendingPersonalTaskUpdate['waitingFor']
+    let validationMessage: string | undefined
+    const ambiguousDueDate =
+      extracted.ambiguousDueDate ??
+      (extracted.changes.dueAt ? false : existing?.ambiguousDueDate)
+    const invalidDueDate =
+      extracted.invalidDueDate ??
+      (extracted.changes.dueAt ? false : existing?.invalidDueDate)
+    if (ambiguousDueDate) {
+      waitingFor = 'dueAt'
+      validationMessage =
+        'Ngày tháng chưa rõ định dạng. Vui lòng cho biết ngày/tháng hay tháng/ngày.'
+    } else if (invalidDueDate) {
+      waitingFor = 'dueAt'
+      validationMessage =
+        'Ngày hoặc giờ chưa hợp lệ. Vui lòng cho biết hạn hoàn thành rõ hơn.'
+    }
+
+    const parsed = Object.keys(changes).length
+      ? parseTaskInput(changes, true)
+      : undefined
+    if (parsed && !parsed.input) {
+      waitingFor = 'changes'
+      validationMessage =
+        parsed.message ?? 'Một hoặc nhiều giá trị cập nhật chưa hợp lệ.'
+    }
+    const currentValues = taskValues(task)
+    const proposedValues: PersonalTaskValues = {
+      ...currentValues,
+      ...(changes.title !== undefined ? { title: changes.title } : {}),
+      ...(changes.description !== undefined
+        ? { description: changes.description }
+        : {}),
+      ...(changes.dueAt !== undefined
+        ? { dueAt: taskDateValue(changes.dueAt) }
+        : {}),
+      ...(changes.priority !== undefined ? { priority: changes.priority } : {}),
+    }
+    const changedFields = (
+      ['title', 'description', 'dueAt', 'priority'] as const
+    ).filter((field) => proposedValues[field] !== currentValues[field])
+
+    if (!waitingFor && changedFields.length === 0) {
+      waitingFor = 'changes'
+      validationMessage = 'Bạn muốn thay đổi tiêu đề, mô tả, hạn hay mức độ ưu tiên nào?'
+    }
+    if (!waitingFor && changes.dueAt) {
+      const timeError = taskTimeValidationError(
+        { dueAt: changes.dueAt },
+        {
+          start_date: task.start_date ?? null,
+          due_at: task.due_at,
+        },
+      )
+      if (timeError) {
+        waitingFor = 'dueAt'
+        validationMessage = timeError
+      }
+    }
+    if (changes.title !== undefined && !changes.title.trim()) {
+      waitingFor = 'changes'
+      validationMessage = 'Tiêu đề công việc không được để trống.'
+    }
+
+    for (const [token, pending] of pendingPersonalActions) {
+      if (pending.expiresAt <= Date.now()) pendingPersonalActions.delete(token)
+    }
+    const confirmationToken = randomBytes(24).toString('base64url')
+    let preview: PersonalTaskUpdatePreview | undefined
+    if (!waitingFor) {
+      preview = {
+        actionType: 'UPDATE_PERSONAL_TASK',
+        taskId: task.id,
+        currentValues,
+        proposedValues,
+        changedFields,
+        confirmationRequired: true,
+        confirmationToken,
+      }
+    }
+    const pending: PendingPersonalTaskUpdate = {
+      kind: 'update',
+      userId,
+      taskId: task.id,
+      task,
+      changes,
+      ...(invalidDueDate ? { invalidDueDate } : {}),
+      ...(ambiguousDueDate ? { ambiguousDueDate } : {}),
+      ...(preview ? { preview } : {}),
+      ...(waitingFor ? { waitingFor } : {}),
+      expiresAt: Date.now() + pendingActionTtlMs,
+      used: false,
+    }
+    pendingPersonalActions.set(confirmationToken, pending)
+    const reply = preview
+      ? `Bản xem trước cập nhật công việc "${currentValues.title}":\n${changedFields
+          .map(
+            (field) =>
+              `${field}: ${currentValues[field] ?? 'Không có'} → ${proposedValues[field] ?? 'Không có'}`,
+          )
+          .join('\n')}\n\nHãy xác nhận để cập nhật công việc.`
+      : validationMessage ??
+        'Vui lòng cung cấp thông tin cần thiết để cập nhật công việc.'
+    return {
+      status: 200,
+      intent: existing ? 'EDIT_PENDING_PERSONAL_TASK' : 'UPDATE_PERSONAL_TASK',
       reply,
       ...(preview ? { preview } : {}),
       pendingActionToken: confirmationToken,
@@ -798,25 +1239,31 @@ export function createAiChatRouter(
         })
         return
       }
-      if (
-        !existing &&
-        requestIntent !== 'CREATE_PERSONAL_TASK'
-      ) {
+      if (!existing && !['CREATE_PERSONAL_TASK', 'UPDATE_PERSONAL_TASK'].includes(requestIntent)) {
         response.status(400).json({
           error: 'invalid_agent_action',
-          message: 'Hãy mô tả công việc cá nhân cần tạo.',
+          message: 'Hãy mô tả công việc cá nhân cần tạo hoặc cập nhật.',
         })
         return
       }
       if (typeof editToken === 'string') {
         pendingPersonalActions.delete(editToken)
       }
-      const prepared = await preparePersonalTask(
-        request.authenticatedUser!.id,
-        message,
-        existing,
-        timezoneOffsetMinutes,
-      )
+      const prepared =
+        requestIntent === 'UPDATE_PERSONAL_TASK' ||
+        existing?.kind === 'update'
+          ? await preparePersonalTaskUpdate(
+              request.authenticatedUser!.id,
+              message,
+              existing?.kind === 'update' ? existing : undefined,
+              timezoneOffsetMinutes,
+            )
+          : await preparePersonalTask(
+              request.authenticatedUser!.id,
+              message,
+              existing?.kind === 'create' ? existing : undefined,
+              timezoneOffsetMinutes,
+            )
       response.status(prepared.status).json({
         intent: prepared.intent,
         reply: prepared.reply,
@@ -871,6 +1318,44 @@ export function createAiChatRouter(
         })
         return
       }
+      if (pending.kind === 'update') {
+        if (!pending.preview || !pending.task || !pending.taskId) {
+          response.status(400).json({
+            error: 'invalid_preview',
+            message: 'Thông tin cập nhật chưa đầy đủ để xác nhận.',
+          })
+          return
+        }
+        if (!options.pool) {
+          response.status(503).json({
+            error: 'database_unavailable',
+            message: 'Không thể cập nhật công việc lúc này.',
+          })
+          return
+        }
+        pending.used = true
+        const updated = await updatePersonalTaskForAgent(
+          options.pool,
+          request.authenticatedUser!.id,
+          pending.taskId,
+          pending.task.updated_at,
+          pending.changes,
+        )
+        pendingPersonalActions.delete(token)
+        if (!updated.task) {
+          response.status(updated.status).json({
+            error: updated.error ?? 'task_update_failed',
+            message: updated.message ?? 'Không thể cập nhật công việc.',
+          })
+          return
+        }
+        response.json({
+          reply: `Đã cập nhật công việc "${updated.task.title}".`,
+          task: updated.task,
+          intent: 'UPDATE_PERSONAL_TASK',
+        })
+        return
+      }
       if (!pending.preview || pending.preview.validationStatus !== 'valid') {
         response.status(400).json({
           error: 'invalid_preview',
@@ -916,15 +1401,20 @@ export function createAiChatRouter(
         body && typeof body === 'object'
           ? (body as Record<string, unknown>).confirmationToken
           : undefined
+      let actionKind: PendingPersonalAction['kind'] | undefined
       if (typeof token === 'string') {
         const pending = pendingPersonalActions.get(token)
-        if (pending?.userId === request.authenticatedUser?.id) {
+        if (pending && pending.userId === request.authenticatedUser?.id) {
+          actionKind = pending.kind
           pendingPersonalActions.delete(token)
         }
       }
       response.json({
-        reply: 'Đã hủy. Công việc chưa được tạo.',
-        intent: 'CREATE_PERSONAL_TASK',
+        reply:
+          actionKind === 'update'
+            ? 'Đã hủy cập nhật. Công việc chưa được thay đổi.'
+            : 'Đã hủy. Công việc chưa được tạo.',
+        intent: 'CANCEL_PENDING_ACTION',
         cancelled: true,
       })
     }),
@@ -976,32 +1466,32 @@ export function createAiChatRouter(
         existing &&
         typeof pendingToken === 'string'
       ) {
+        const actionKind = existing.kind
         pendingPersonalActions.delete(pendingToken)
         response.json({
-          reply: 'Đã hủy. Công việc chưa được tạo.',
+          reply:
+            actionKind === 'update'
+              ? 'Đã hủy cập nhật. Công việc chưa được thay đổi.'
+              : 'Đã hủy. Công việc chưa được tạo.',
           intent: 'CANCEL_PENDING_ACTION',
           cancelled: true,
         })
         return
       }
+      if (earlyIntent === 'UNSUPPORTED_ACTION') {
+        response.json({
+          reply:
+            'Tác vụ này chưa được hỗ trợ. Tôi chỉ có thể tạo hoặc cập nhật công việc cá nhân; không thể thao tác với dự án hoặc nhóm.',
+          intent: 'UNSUPPORTED_ACTION',
+        })
+        return
+      }
       if (
-        earlyIntent === 'UNSUPPORTED_ACTION' ||
         earlyIntent === 'CREATE_PERSONAL_TASK' ||
+        earlyIntent === 'UPDATE_PERSONAL_TASK' ||
         earlyIntent === 'EDIT_PENDING_PERSONAL_TASK' ||
         continuesClarification
       ) {
-        if (
-          earlyIntent === 'UNSUPPORTED_ACTION' &&
-          !continuesClarification
-        ) {
-          response.json({
-            reply:
-              'Tác vụ này chưa được hỗ trợ. Tôi chỉ có thể tạo công việc cá nhân; không thể tạo dự án hoặc công việc thuộc nhóm/dự án.',
-            intent: 'UNSUPPORTED_ACTION',
-          })
-          return
-        }
-        const continuation = continuesClarification ? existing : undefined
         if (
           earlyIntent === 'EDIT_PENDING_PERSONAL_TASK' &&
           !existing
@@ -1013,7 +1503,10 @@ export function createAiChatRouter(
           })
           return
         }
-        if (typeof pendingToken === 'string' && continuation) {
+        if (
+          typeof pendingToken === 'string' &&
+          existing
+        ) {
           pendingPersonalActions.delete(pendingToken)
         }
         const timezoneOffsetMinutes =
@@ -1022,14 +1515,27 @@ export function createAiChatRouter(
           Math.abs(requestBody.timezoneOffsetMinutes) <= 840
             ? requestBody.timezoneOffsetMinutes
             : 0
-        const prepared = await preparePersonalTask(
-          request.authenticatedUser!.id,
-          input.message,
-          earlyIntent === 'EDIT_PENDING_PERSONAL_TASK' || continuesClarification
-            ? existing
-            : undefined,
-          timezoneOffsetMinutes,
-        )
+        const keepExisting =
+          existing &&
+          (earlyIntent === 'EDIT_PENDING_PERSONAL_TASK' ||
+            continuesClarification ||
+            (earlyIntent === 'UPDATE_PERSONAL_TASK' &&
+              existing.kind === 'update'))
+        const prepared =
+          (earlyIntent === 'UPDATE_PERSONAL_TASK' ||
+            (keepExisting && existing?.kind === 'update'))
+            ? await preparePersonalTaskUpdate(
+                request.authenticatedUser!.id,
+                input.message,
+                keepExisting && existing?.kind === 'update' ? existing : undefined,
+                timezoneOffsetMinutes,
+              )
+            : await preparePersonalTask(
+                request.authenticatedUser!.id,
+                input.message,
+                keepExisting && existing?.kind === 'create' ? existing : undefined,
+                timezoneOffsetMinutes,
+              )
         response.json({
           reply: prepared.reply,
           intent: prepared.intent,

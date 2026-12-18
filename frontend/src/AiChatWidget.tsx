@@ -9,10 +9,18 @@ interface ChatMessage {
   content: string
   preview?: TaskPreview
   createdTask?: CreatedTask
+  completedAction?: 'created' | 'updated'
   cancelled?: boolean
 }
 
-interface TaskPreview {
+interface PersonalTaskValues {
+  title: string
+  description: string | null
+  dueAt: string | null
+  priority: 'low' | 'medium' | 'high' | 'urgent'
+}
+
+interface CreateTaskPreview {
   actionType: 'CREATE_PERSONAL_TASK'
   title: string
   description: string | null
@@ -23,6 +31,57 @@ interface TaskPreview {
   confirmationRequired: boolean
   confirmationToken: string
   validationMessages: string[]
+}
+
+interface UpdateTaskPreview {
+  actionType: 'UPDATE_PERSONAL_TASK'
+  taskId: string
+  currentValues: PersonalTaskValues
+  proposedValues: PersonalTaskValues
+  changedFields: Array<keyof PersonalTaskValues>
+  confirmationRequired: true
+  confirmationToken: string
+}
+
+type TaskPreview = CreateTaskPreview | UpdateTaskPreview
+
+function formatDueAt(value: string | null): string {
+  if (!value) return 'Không có'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? value
+    : new Intl.DateTimeFormat(undefined, {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      }).format(date)
+}
+
+function UpdatePreviewChanges({
+  preview,
+}: {
+  preview: UpdateTaskPreview
+}) {
+  const labels: Record<keyof PersonalTaskValues, string> = {
+    title: 'Tiêu đề',
+    description: 'Mô tả',
+    dueAt: 'Hạn',
+    priority: 'Ưu tiên',
+  }
+  return (
+    <dl>
+      {(['title', 'description', 'dueAt', 'priority'] as const).map((field) => (
+        <div key={field}>
+          <dt>
+            {labels[field]}
+            {preview.changedFields.includes(field) ? ' (sẽ thay đổi)' : ''}
+          </dt>
+          <dd>
+            {`Hiện tại: ${field === 'dueAt' ? formatDueAt(preview.currentValues[field]) : preview.currentValues[field] ?? 'Không có'} · Đề xuất: ${field === 'dueAt' ? formatDueAt(preview.proposedValues[field]) : preview.proposedValues[field] ?? 'Không có'}`}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  )
 }
 
 interface CreatedTask {
@@ -322,18 +381,49 @@ export default function AiChatWidget() {
         task?: CreatedTask
         message?: string
       }
-      if (!response.ok) throw new Error(result.message ?? 'Không thể tạo công việc.')
-      if (!result.task) throw new Error('Máy chủ chưa xác nhận công việc đã được tạo.')
+      const updating = preview.actionType === 'UPDATE_PERSONAL_TASK'
+      const actionLabel = updating ? 'cập nhật' : 'tạo'
+      if (!response.ok) {
+        throw new Error(result.message ?? `Không thể ${actionLabel} công việc.`)
+      }
+      if (!result.task) {
+        throw new Error(
+          `Máy chủ chưa xác nhận công việc đã được ${actionLabel}.`,
+        )
+      }
       setMessages((current) =>
         current.map((message) =>
           message.preview?.confirmationToken === preview.confirmationToken
-            ? { role: 'assistant', content: result.reply ?? 'Đã tạo công việc.', createdTask: result.task, preview: undefined }
+            ? {
+                role: 'assistant',
+                content:
+                  result.reply ??
+                  (updating ? 'Đã cập nhật công việc.' : 'Đã tạo công việc.'),
+                createdTask: result.task,
+                completedAction: updating ? 'updated' : 'created',
+                preview: undefined,
+              }
             : message,
         ),
       )
       window.dispatchEvent(new CustomEvent('taskflow-tasks-changed'))
       setPendingActionToken('')
     } catch (confirmError) {
+      if (preview.actionType === 'UPDATE_PERSONAL_TASK') {
+        setMessages((current) =>
+          current.map((message) =>
+            message.preview?.confirmationToken === preview.confirmationToken
+              ? {
+                  ...message,
+                  content:
+                    'Không thể cập nhật. Bản xem trước đã hết hiệu lực; hãy chuẩn bị lại trước khi thử lần nữa.',
+                  preview: undefined,
+                }
+              : message,
+          ),
+        )
+        setPendingActionToken('')
+      }
       setError(
         confirmError instanceof Error
           ? confirmError.message
@@ -346,6 +436,7 @@ export default function AiChatWidget() {
 
   async function cancelPreview(preview: TaskPreview) {
     if (isActionExecuting) return
+    setIsActionExecuting(true)
     try {
       const response = await fetch('/api/ai/cancel', {
         method: 'POST',
@@ -361,13 +452,23 @@ export default function AiChatWidget() {
       setMessages((current) =>
         current.map((message) =>
           message.preview?.confirmationToken === preview.confirmationToken
-            ? { role: 'assistant', content: 'Đã hủy. Công việc chưa được tạo.', cancelled: true, preview: undefined }
+            ? {
+                role: 'assistant',
+                content:
+                  preview.actionType === 'UPDATE_PERSONAL_TASK'
+                    ? 'Đã hủy cập nhật. Công việc chưa được thay đổi.'
+                    : 'Đã hủy. Công việc chưa được tạo.',
+                cancelled: true,
+                preview: undefined,
+              }
             : message,
         ),
       )
       setPendingActionToken('')
     } catch {
       setError('Không thể hủy tác vụ lúc này.')
+    } finally {
+      setIsActionExecuting(false)
     }
   }
 
@@ -379,7 +480,7 @@ export default function AiChatWidget() {
       ...current,
       {
         role: 'assistant',
-        content: `Hãy nhập thông tin cần sửa cho công việc "${preview.title}".`,
+        content: `Hãy nhập thông tin cần sửa cho công việc "${preview.actionType === 'CREATE_PERSONAL_TASK' ? preview.title : preview.currentValues.title}".`,
       },
     ])
   }
@@ -452,14 +553,43 @@ export default function AiChatWidget() {
                     <p>{item.content}</p>
                     {item.preview && (
                       <div className="ai-chat-task-preview">
-                        <span className="ai-chat-task-preview__scope">Công việc cá nhân</span>
-                        <strong>{item.preview.title || 'Chưa có tên công việc'}</strong>
-                        {item.preview.description && <span>{item.preview.description}</span>}
+                        <span className="ai-chat-task-preview__scope">
+                          {item.preview.actionType === 'CREATE_PERSONAL_TASK'
+                            ? 'Tạo công việc cá nhân'
+                            : 'Cập nhật công việc cá nhân'}
+                        </span>
+                        <strong>
+                          {item.preview.actionType === 'CREATE_PERSONAL_TASK'
+                            ? item.preview.title || 'Chưa có tên công việc'
+                            : item.preview.currentValues.title}
+                        </strong>
+                        {item.preview.actionType === 'CREATE_PERSONAL_TASK' &&
+                          item.preview.description && (
+                            <span>{item.preview.description}</span>
+                          )}
                         <dl>
-                          <div><dt>Hạn</dt><dd>{item.preview.dueAt ?? 'Không có'}</dd></div>
-                          <div><dt>Ưu tiên</dt><dd>{item.preview.priority}</dd></div>
+                          <div>
+                            <dt>Hạn</dt>
+                            <dd>
+                              {item.preview.actionType === 'CREATE_PERSONAL_TASK'
+                                ? formatDueAt(item.preview.dueAt)
+                                : formatDueAt(item.preview.proposedValues.dueAt)}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Ưu tiên</dt>
+                            <dd>
+                              {item.preview.actionType === 'CREATE_PERSONAL_TASK'
+                                ? item.preview.priority
+                                : item.preview.proposedValues.priority}
+                            </dd>
+                          </div>
                         </dl>
-                        {item.preview.validationMessages.length > 0 && (
+                        {item.preview.actionType === 'UPDATE_PERSONAL_TASK' && (
+                          <UpdatePreviewChanges preview={item.preview} />
+                        )}
+                        {item.preview.actionType === 'CREATE_PERSONAL_TASK' &&
+                          item.preview.validationMessages.length > 0 && (
                           <div className="ai-chat-task-preview__errors">
                             {item.preview.validationMessages.map((message) => (
                               <p key={message}>{message}</p>
@@ -467,11 +597,21 @@ export default function AiChatWidget() {
                           </div>
                         )}
                         <div className="ai-chat-task-preview__actions">
-                          {item.preview.validationStatus === 'valid' && (
-                            <button type="button" disabled={isActionExecuting} onClick={() => void confirmPreview(item.preview!)}>
-                              {isActionExecuting ? 'Đang tạo…' : 'Xác nhận'}
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            disabled={
+                              isActionExecuting ||
+                              (item.preview.actionType === 'CREATE_PERSONAL_TASK' &&
+                                item.preview.validationStatus !== 'valid')
+                            }
+                            onClick={() => void confirmPreview(item.preview!)}
+                          >
+                            {isActionExecuting
+                              ? 'Đang xử lý…'
+                              : item.preview.actionType === 'UPDATE_PERSONAL_TASK'
+                                ? 'Xác nhận cập nhật'
+                                : 'Xác nhận'}
+                          </button>
                           <button type="button" disabled={isActionExecuting} onClick={() => editPreview(item.preview!)}>Sửa</button>
                           <button type="button" disabled={isActionExecuting} onClick={() => void cancelPreview(item.preview!)}>Hủy</button>
                         </div>
@@ -479,7 +619,10 @@ export default function AiChatWidget() {
                     )}
                     {item.createdTask && (
                       <div className="ai-chat-task-created">
-                        <strong>Đã tạo: {item.createdTask.title}</strong>
+                        <strong>
+                          {item.completedAction === 'updated' ? 'Đã cập nhật: ' : 'Đã tạo: '}
+                          {item.createdTask.title}
+                        </strong>
                         <a href="/my-tasks">Mở công việc của tôi</a>
                       </div>
                     )}

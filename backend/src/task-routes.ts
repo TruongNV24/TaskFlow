@@ -171,6 +171,7 @@ export async function createPersonalTask(
       message: 'Hãy tạo công việc thuộc dự án từ trang dự án.',
     }
   }
+
   if (input.parentTaskId) {
     const parent = await pool.query(
       `SELECT id FROM tasks
@@ -222,6 +223,160 @@ export async function createPersonalTask(
     error: '',
     message: '',
   }
+}
+
+export interface PersonalTaskAgentRecord {
+  id: string
+  title: string
+  description: string | null
+  due_at: Date | string | null
+  priority: TaskPriority
+  updated_at: Date | string
+  start_date?: Date | string | null
+}
+
+export type PersonalTaskAgentChanges = Pick<
+  TaskInput,
+  'title' | 'description' | 'dueAt' | 'priority'
+>
+
+export async function findPersonalTasksForAgent(
+  pool: Pool,
+  ownerId: string,
+  target: string,
+): Promise<PersonalTaskAgentRecord[]> {
+  if (uuidPattern.test(target)) {
+    const result = await pool.query<PersonalTaskAgentRecord>(
+      `SELECT id, title, description, due_at, priority,
+         updated_at::text AS updated_at, start_date
+       FROM tasks
+       WHERE id = $1 AND owner_user_id = $2
+         AND project_id IS NULL AND group_id IS NULL
+         AND archived_at IS NULL`,
+      [target, ownerId],
+    )
+    return result.rows
+  }
+  const result = await pool.query<PersonalTaskAgentRecord>(
+    `SELECT id, title, description, due_at, priority,
+       updated_at::text AS updated_at, start_date
+     FROM tasks
+     WHERE lower(title) = lower($1) AND owner_user_id = $2
+       AND project_id IS NULL AND group_id IS NULL
+       AND archived_at IS NULL
+     ORDER BY created_at, id
+     LIMIT 6`,
+    [target, ownerId],
+  )
+  return result.rows
+}
+
+export async function updatePersonalTaskForAgent(
+  pool: Pool,
+  ownerId: string,
+  taskId: string,
+  expectedUpdatedAt: Date | string,
+  changes: PersonalTaskAgentChanges,
+): Promise<{
+  task?: TaskRow
+  status: number
+  error?: 'invalid_task' | 'invalid_task_time' | 'task_not_found' | 'task_changed'
+  message?: string
+}> {
+  const parsed = parseTaskInput(changes, true)
+  if (!parsed.input || Object.keys(parsed.input).length === 0) {
+    return {
+      status: 400,
+      error: 'invalid_task',
+      message: parsed.message ?? 'Hãy nhập ít nhất một thông tin cần cập nhật.',
+    }
+  }
+  const current = await pool.query<PersonalTaskAgentRecord>(
+    `SELECT id, title, description, due_at, priority,
+       updated_at::text AS updated_at, start_date
+     FROM tasks
+     WHERE id = $1 AND owner_user_id = $2
+       AND project_id IS NULL AND group_id IS NULL
+       AND archived_at IS NULL`,
+    [taskId, ownerId],
+  )
+  const existing = current.rows[0]
+  if (!existing) {
+    return {
+      status: 404,
+      error: 'task_not_found',
+      message: 'Không tìm thấy công việc cá nhân đang hoạt động.',
+    }
+  }
+  if (
+    new Date(existing.updated_at).getTime() !==
+    new Date(expectedUpdatedAt).getTime()
+  ) {
+    return {
+      status: 409,
+      error: 'task_changed',
+      message:
+        'Công việc đã được thay đổi sau khi xem trước. Hãy chuẩn bị bản xem trước mới.',
+    }
+  }
+  const timeError = taskTimeValidationError(parsed.input, existing)
+  if (timeError) {
+    return {
+      status: 400,
+      error: 'invalid_task_time',
+      message: timeError,
+    }
+  }
+
+  const values = [
+    taskId,
+    ownerId,
+    expectedUpdatedAt,
+    'title' in parsed.input,
+    parsed.input.title ?? null,
+    'description' in parsed.input,
+    parsed.input.description ?? null,
+    'dueAt' in parsed.input,
+    parsed.input.dueAt ?? null,
+    'priority' in parsed.input,
+    parsed.input.priority ?? null,
+  ]
+  const result = await pool.query<TaskRow>(
+    `UPDATE tasks
+     SET title = CASE WHEN $4::boolean THEN $5::text ELSE title END,
+         description = CASE WHEN $6::boolean THEN $7::text ELSE description END,
+         due_at = CASE WHEN $8::boolean THEN $9::timestamptz ELSE due_at END,
+         priority = CASE WHEN $10::boolean THEN $11::text ELSE priority END,
+         updated_at = now()
+     WHERE id = $1 AND owner_user_id = $2
+       AND project_id IS NULL AND group_id IS NULL
+       AND archived_at IS NULL AND updated_at = $3::timestamptz
+     RETURNING id, title, description, status, priority, start_date,
+       started_at, due_at, completed_at, created_at, updated_at,
+       project_id, parent_task_id,
+       (SELECT count(*)::integer FROM tasks child
+        WHERE child.parent_task_id = tasks.id AND child.archived_at IS NULL) AS child_count,
+       COALESCE((
+         SELECT json_agg(json_build_object(
+           'id', label.id, 'name', label.name, 'color', label.color
+         ) ORDER BY label.name)
+         FROM task_labels task_label
+         JOIN labels label ON label.id = task_label.label_id
+         WHERE task_label.task_id = tasks.id
+           AND label.owner_user_id = tasks.owner_user_id
+           AND label.archived_at IS NULL
+       ), '[]'::json) AS labels`,
+    values,
+  )
+  if (!result.rows[0]) {
+    return {
+      status: 409,
+      error: 'task_changed',
+      message:
+        'Công việc đã được thay đổi sau khi xem trước. Hãy chuẩn bị bản xem trước mới.',
+    }
+  }
+  return { task: result.rows[0], status: 200 }
 }
 
 function parseProjectInput(

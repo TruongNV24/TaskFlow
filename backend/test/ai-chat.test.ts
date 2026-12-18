@@ -13,6 +13,11 @@ const user: AuthenticatedUser = {
   email: 'ai-chat@example.test',
   displayName: 'AI Chat User',
 }
+const otherUser: AuthenticatedUser = {
+  id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976532',
+  email: 'ai-chat-other@example.test',
+  displayName: 'Other AI Chat User',
+}
 const frontendOrigin = 'http://localhost:5173'
 
 interface QueryLog {
@@ -26,8 +31,23 @@ interface TestServer {
   queries: QueryLog[]
   completions: AiChatRequest[]
   taskInsertCount: number
+  personalTaskUpdateCount: number
+  otherCookie: string
+  setPersonalTasks(tasks: PersonalTaskFixture[]): void
   setQueryFailure(value: boolean): void
   close(): Promise<void>
+}
+
+interface PersonalTaskFixture {
+  id: string
+  title: string
+  description: string | null
+  due_at: string | null
+  priority: 'low' | 'medium' | 'high' | 'urgent'
+  updated_at: string
+  start_date: string | null
+  owner_user_id: string
+  status: string
 }
 
 async function startTestServer(
@@ -36,7 +56,9 @@ async function startTestServer(
   const queries: QueryLog[] = []
   const completions: AiChatRequest[] = []
   let taskInsertCount = 0
+  let personalTaskUpdateCount = 0
   let queryFailure = false
+  let personalTasks: PersonalTaskFixture[] = []
   const pool = {
     async query(text: string, values: unknown[] = []) {
       queries.push({ text, values })
@@ -63,6 +85,59 @@ async function startTestServer(
             child_count: 0,
             labels: [],
           }],
+          rowCount: 1,
+        }
+      }
+      if (text.includes('UPDATE tasks') && text.includes('owner_user_id')) {
+        personalTaskUpdateCount += 1
+        const task = personalTasks.find(
+          (item) => item.id === values[0] && item.owner_user_id === values[1],
+        )
+        if (!task || task.updated_at !== values[2]) {
+          return { rows: [], rowCount: 0 }
+        }
+        if (values[3]) task.title = String(values[4])
+        if (values[5]) task.description = values[6] as string | null
+        if (values[7]) task.due_at = values[8] as string | null
+        if (values[9]) task.priority = values[10] as PersonalTaskFixture['priority']
+        task.updated_at = new Date(Date.parse(task.updated_at) + 1000).toISOString()
+        return {
+          rows: [{
+            ...task,
+            started_at: null,
+            completed_at: null,
+            created_at: '2026-01-01T00:00:00.000Z',
+            project_id: null,
+            parent_task_id: null,
+            child_count: 0,
+            labels: [],
+          }],
+          rowCount: 1,
+        }
+      }
+      if (
+        text.includes('FROM tasks') &&
+        text.includes('lower(title) = lower($1)')
+      ) {
+        return {
+          rows: personalTasks.filter(
+            (task) =>
+              task.owner_user_id === values[1] &&
+              task.title.toLocaleLowerCase() ===
+                String(values[0]).toLocaleLowerCase(),
+          ).slice(0, 6),
+          rowCount: personalTasks.length,
+        }
+      }
+      if (
+        text.includes('FROM tasks') &&
+        text.includes('id = $1 AND owner_user_id = $2')
+      ) {
+        return {
+          rows: personalTasks.filter(
+            (task) =>
+              task.id === values[0] && task.owner_user_id === values[1],
+          ),
           rowCount: 1,
         }
       }
@@ -126,10 +201,16 @@ async function startTestServer(
 
   const authService: AuthService = {
     async authenticate(email, password) {
-      return email === user.email && password === 'test-password' ? user : null
+      return password === 'test-password'
+        ? email === user.email
+          ? user
+          : email === otherUser.email
+            ? otherUser
+            : null
+        : null
     },
     async findActiveUser(userId) {
-      return userId === user.id ? user : null
+      return userId === user.id ? user : userId === otherUser.id ? otherUser : null
     },
     async register() {
       return { status: 'created' }
@@ -169,6 +250,20 @@ async function startTestServer(
   assert.equal(login.status, 200)
   const cookie = login.headers.get('set-cookie')?.split(';')[0]
   assert.ok(cookie)
+  const otherLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: {
+      Origin: frontendOrigin,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      email: otherUser.email,
+      password: 'test-password',
+    }),
+  })
+  assert.equal(otherLogin.status, 200)
+  const otherCookie = otherLogin.headers.get('set-cookie')?.split(';')[0]
+  assert.ok(otherCookie)
 
   return {
     baseUrl,
@@ -177,6 +272,13 @@ async function startTestServer(
     completions,
     get taskInsertCount() {
       return taskInsertCount
+    },
+    get personalTaskUpdateCount() {
+      return personalTaskUpdateCount
+    },
+    otherCookie,
+    setPersonalTasks(tasks) {
+      personalTasks = tasks.map((task) => ({ ...task }))
     },
     setQueryFailure(value) {
       queryFailure = value
@@ -214,6 +316,23 @@ async function postAi(
     },
     body: JSON.stringify(body),
   })
+}
+
+function personalTask(
+  overrides: Partial<PersonalTaskFixture> = {},
+): PersonalTaskFixture {
+  return {
+    id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976540',
+    title: 'Test Agent 1',
+    description: 'Original description',
+    due_at: null,
+    priority: 'medium',
+    updated_at: '2026-12-01T10:00:00.000Z',
+    start_date: null,
+    owner_user_id: user.id,
+    status: 'todo',
+    ...overrides,
+  }
 }
 
 describe('AI TaskFlow context', () => {
@@ -502,6 +621,280 @@ describe('AI personal task Agent', () => {
     const replay = await postAi(server, 'confirm', { confirmationToken: token })
     assert.equal(replay.status, 410)
     assert.equal(server.taskInsertCount, 1)
+  })
+
+  it('prepares and confirms a multi-field personal task update while preserving unrequested fields', async () => {
+    server.setPersonalTasks([
+      personalTask({
+        due_at: '2027-01-05T05:00:00.000Z',
+      }),
+    ])
+    const response = await ask(
+      server,
+      'Update Test Agent 1: rename it to Test Agent 2, change the description to "Updated by AI Agent", and set priority to high.',
+    )
+    const prepared = await response.json()
+
+    assert.equal(response.status, 200)
+    assert.equal(prepared.intent, 'UPDATE_PERSONAL_TASK')
+    assert.equal(prepared.preview.actionType, 'UPDATE_PERSONAL_TASK')
+    assert.deepEqual(prepared.preview.changedFields, [
+      'title',
+      'description',
+      'priority',
+    ])
+    assert.equal(prepared.preview.currentValues.title, 'Test Agent 1')
+    assert.equal(prepared.preview.proposedValues.title, 'Test Agent 2')
+    assert.equal(
+      prepared.preview.proposedValues.description,
+      'Updated by AI Agent',
+    )
+    assert.equal(prepared.preview.proposedValues.priority, 'high')
+    assert.equal(
+      prepared.preview.proposedValues.dueAt,
+      '2027-01-05T05:00:00.000Z',
+    )
+    assert.equal(server.personalTaskUpdateCount, 0)
+
+    const confirmed = await postAi(server, 'confirm', {
+      confirmationToken: prepared.preview.confirmationToken,
+    })
+    const result = await confirmed.json()
+    assert.equal(confirmed.status, 200)
+    assert.equal(result.task.title, 'Test Agent 2')
+    assert.equal(result.task.description, 'Updated by AI Agent')
+    assert.equal(result.task.priority, 'high')
+    assert.equal(result.task.due_at, '2027-01-05T05:00:00.000Z')
+    assert.equal(server.personalTaskUpdateCount, 1)
+
+    const replay = await postAi(server, 'confirm', {
+      confirmationToken: prepared.preview.confirmationToken,
+    })
+    assert.equal(replay.status, 410)
+    assert.equal(server.personalTaskUpdateCount, 1)
+  })
+
+  it('routes Vietnamese updates for an existing personal task', async () => {
+    server.setPersonalTasks([personalTask()])
+    const response = await ask(
+      server,
+      'Cập nhật Test Agent 1: đổi tên thành Test Agent Việt, ưu tiên cao.',
+    )
+    const result = await response.json()
+
+    assert.equal(response.status, 200)
+    assert.equal(result.intent, 'UPDATE_PERSONAL_TASK')
+    assert.equal(result.preview.proposedValues.title, 'Test Agent Việt')
+    assert.equal(result.preview.proposedValues.priority, 'high')
+    assert.deepEqual(result.preview.changedFields, ['title', 'priority'])
+  })
+
+  it('finds an existing task by ID, handles duplicate titles, and reports missing tasks', async () => {
+    const updateCount = server.personalTaskUpdateCount
+    const first = personalTask()
+    const second = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976541',
+    })
+    server.setPersonalTasks([first, second])
+    const ambiguous = await ask(
+      server,
+      `Update ${first.title}: set priority to high.`,
+    )
+    const ambiguity = await ambiguous.json()
+    assert.equal(ambiguity.preview, undefined)
+    assert.match(ambiguity.reply, /nhiều công việc trùng tên/i)
+    assert.match(ambiguity.reply, new RegExp(first.id))
+    assert.match(ambiguity.reply, new RegExp(second.id))
+    assert.equal(server.personalTaskUpdateCount, updateCount)
+
+    const selected = await postAi(server, 'chat', {
+      message: `${second.id}`,
+      history: [],
+      pendingActionToken: ambiguity.pendingActionToken,
+    })
+    const selectedResult = await selected.json()
+    assert.equal(selected.status, 200)
+    assert.equal(selectedResult.preview.taskId, second.id)
+    assert.equal(selectedResult.preview.proposedValues.priority, 'high')
+
+    server.setPersonalTasks([first])
+    const byId = await ask(
+      server,
+      `Update ${first.id}: set priority to low.`,
+    )
+    const idPreview = await byId.json()
+    assert.equal(idPreview.preview.taskId, first.id)
+    assert.equal(idPreview.preview.proposedValues.priority, 'low')
+
+    const missing = await ask(
+      server,
+      'Update Missing task title: set priority to low.',
+    )
+    const missingResult = await missing.json()
+    assert.equal(missingResult.preview, undefined)
+    assert.match(missingResult.reply, /không tìm thấy/i)
+  })
+
+  it('clarifies ambiguous dates, parses UTC+7 dates, and does not invent deadlines', async () => {
+    server.setPersonalTasks([
+      personalTask({
+        due_at: null,
+      }),
+    ])
+    const ambiguous = await postAi(server, 'chat', {
+      message: 'Update Test Agent 1: change due date to 12/11/2027.',
+      history: [],
+      timezoneOffsetMinutes: -420,
+    })
+    const clarification = await ambiguous.json()
+    assert.equal(clarification.preview, undefined)
+    assert.match(clarification.reply, /ngày tháng chưa rõ/i)
+
+    const clarified = await postAi(server, 'chat', {
+      message: '12 giờ ngày mai',
+      history: [],
+      pendingActionToken: clarification.pendingActionToken,
+      timezoneOffsetMinutes: -420,
+    })
+    const clarifiedResult = await clarified.json()
+    assert.equal(clarifiedResult.preview.proposedValues.dueAt !== null, true)
+    assert.equal(new Date(clarifiedResult.preview.proposedValues.dueAt).getUTCHours(), 5)
+
+    const localTomorrow = new Date(Date.now() + 420 * 60_000)
+    localTomorrow.setUTCDate(localTomorrow.getUTCDate() + 1)
+    const expectedMidnight = new Date(
+      Date.UTC(
+        localTomorrow.getUTCFullYear(),
+        localTomorrow.getUTCMonth(),
+        localTomorrow.getUTCDate(),
+        0,
+        30,
+      ) -
+        420 * 60_000,
+    ).toISOString()
+    const midnight = await postAi(server, 'chat', {
+      message: 'Update Test Agent 1: change due date to 00:30 tomorrow.',
+      history: [],
+      timezoneOffsetMinutes: -420,
+    })
+    const midnightResult = await midnight.json()
+    assert.equal(
+      midnightResult.preview.proposedValues.dueAt,
+      expectedMidnight,
+    )
+
+    const withoutDate = await ask(
+      server,
+      'Update Test Agent 1: set priority to low.',
+    )
+    const noDateResult = await withoutDate.json()
+    assert.equal(noDateResult.preview.proposedValues.dueAt, null)
+    assert.deepEqual(noDateResult.preview.changedFields, ['priority'])
+  })
+
+  it('rejects confirmation when the target task changed after the preview', async () => {
+    const updateCount = server.personalTaskUpdateCount
+    const original = personalTask()
+    server.setPersonalTasks([original])
+    const response = await ask(
+      server,
+      'Update Test Agent 1: set priority to high.',
+    )
+    const prepared = await response.json()
+    server.setPersonalTasks([
+      personalTask({
+        priority: 'low',
+        updated_at: '2026-12-01T10:00:01.000Z',
+      }),
+    ])
+
+    const confirmed = await postAi(server, 'confirm', {
+      confirmationToken: prepared.preview.confirmationToken,
+    })
+    assert.equal(confirmed.status, 409)
+    assert.equal(server.personalTaskUpdateCount, updateCount)
+  })
+
+  it('invalidates edited and cancelled update tokens and enforces owner and expiry checks', async () => {
+    const updateCount = server.personalTaskUpdateCount
+    server.setPersonalTasks([personalTask()])
+    const first = await ask(
+      server,
+      'Update Test Agent 1: set priority to high.',
+    )
+    const prepared = await first.json()
+    const oldToken = prepared.preview.confirmationToken
+    const edited = await postAi(server, 'prepare', {
+      message: 'Change the pending task: priority low',
+      pendingActionToken: oldToken,
+    })
+    const editedResult = await edited.json()
+    assert.equal(edited.status, 200)
+    assert.equal(editedResult.preview.proposedValues.priority, 'low')
+    assert.notEqual(editedResult.preview.confirmationToken, oldToken)
+    const oldConfirmation = await postAi(server, 'confirm', {
+      confirmationToken: oldToken,
+    })
+    assert.equal(oldConfirmation.status, 410)
+
+    const otherUserConfirm = await fetch(
+      `${server.baseUrl}/api/ai/confirm`,
+      {
+        method: 'POST',
+        headers: {
+          Origin: frontendOrigin,
+          Cookie: server.otherCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          confirmationToken: editedResult.preview.confirmationToken,
+        }),
+      },
+    )
+    assert.equal(otherUserConfirm.status, 403)
+
+    const cancelled = await postAi(server, 'cancel', {
+      confirmationToken: editedResult.preview.confirmationToken,
+    })
+    assert.equal(cancelled.status, 200)
+    const cancelledConfirm = await postAi(server, 'confirm', {
+      confirmationToken: editedResult.preview.confirmationToken,
+    })
+    assert.equal(cancelledConfirm.status, 410)
+    assert.equal(server.personalTaskUpdateCount, updateCount)
+
+    const otherTaskAccess = await fetch(`${server.baseUrl}/api/ai/chat`, {
+      method: 'POST',
+      headers: {
+        Origin: frontendOrigin,
+        Cookie: server.otherCookie,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        message: `Update ${personalTask().id}: set priority to high.`,
+        history: [],
+      }),
+    })
+    const otherTaskResult = await otherTaskAccess.json()
+    assert.equal(otherTaskResult.preview, undefined)
+    assert.match(otherTaskResult.reply, /không tìm thấy/i)
+
+    const expiring = await ask(
+      server,
+      'Update Test Agent 1: set priority to high.',
+    )
+    const expiringResult = await expiring.json()
+    const originalNow = Date.now
+    try {
+      Date.now = () => originalNow() + 11 * 60 * 1000
+      const expiredConfirm = await postAi(server, 'confirm', {
+        confirmationToken: expiringResult.preview.confirmationToken,
+      })
+      assert.equal(expiredConfirm.status, 410)
+    } finally {
+      Date.now = originalNow
+    }
+    assert.equal(server.personalTaskUpdateCount, updateCount)
   })
 
   it('preserves read-only routing and refuses project or Team creation', async () => {
