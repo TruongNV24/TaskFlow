@@ -7,6 +7,7 @@ type MessageRole = 'user' | 'assistant'
 interface ChatMessage {
   role: MessageRole
   content: string
+  sourceMessage?: string
   preview?: TaskPreview
   selection?: DeleteTaskSelection
   createdTask?: CreatedTask
@@ -427,6 +428,9 @@ export default function AiChatWidget() {
         {
           role: 'assistant',
           content: result.reply,
+          ...((result.preview || result.selection)
+            ? { sourceMessage: message }
+            : {}),
           preview: result.preview?.confirmationToken ? result.preview : undefined,
           selection: result.selection,
           ...(result.deletedTask
@@ -490,6 +494,7 @@ export default function AiChatWidget() {
         deletedTask?: CreatedTask
         deletedTasks?: CreatedTask[]
         message?: string
+        error?: string
       }
       const updating = preview.actionType === 'UPDATE_PERSONAL_TASK'
       const bulkDeleting = preview.actionType === 'DELETE_PERSONAL_TASKS'
@@ -497,6 +502,66 @@ export default function AiChatWidget() {
         bulkDeleting || preview.actionType === 'DELETE_PERSONAL_TASK'
       const actionLabel = deleting ? 'xóa' : updating ? 'cập nhật' : 'tạo'
       if (!response.ok) {
+        const sourceMessage = messages.find(
+          (message) =>
+            message.preview?.confirmationToken === preview.confirmationToken,
+        )?.sourceMessage
+        if (
+          response.status === 410 &&
+          ['confirmation_expired', 'confirmation_not_found'].includes(
+            result.error ?? '',
+          ) &&
+          sourceMessage
+        ) {
+          const refreshResponse = await fetch('/api/ai/chat', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              message: sourceMessage,
+              history: [],
+              timezoneOffsetMinutes: timezoneOffsetMinutes.current,
+            }),
+          })
+          const refreshed = (await refreshResponse.json().catch(() => ({}))) as {
+            reply?: string
+            preview?: TaskPreview
+            selection?: DeleteTaskSelection
+            pendingActionToken?: string
+            message?: string
+          }
+          if (!refreshResponse.ok) {
+            throw new Error(
+              refreshed.message ??
+                'Bản xem trước đã hết hạn và không thể tạo bản mới.',
+            )
+          }
+          if (typeof refreshed.reply !== 'string' || !refreshed.reply.trim()) {
+            throw new Error('Máy chủ chưa thể tạo bản xem trước mới.')
+          }
+          setMessages((current) =>
+            current.map((message) =>
+              message.preview?.confirmationToken === preview.confirmationToken
+                ? {
+                    ...message,
+                    content: refreshed.reply!,
+                    sourceMessage,
+                    preview: refreshed.preview?.confirmationToken
+                      ? refreshed.preview
+                      : undefined,
+                    selection: refreshed.selection,
+                  }
+                : message,
+            ),
+          )
+          setPendingActionToken(
+            refreshed.pendingActionToken ??
+              refreshed.preview?.confirmationToken ??
+              refreshed.selection?.selectionToken ??
+              '',
+          )
+          return
+        }
         invalidatePreview = [403, 404, 409, 410].includes(response.status)
         throw new Error(result.message ?? `Không thể ${actionLabel} công việc.`)
       }
@@ -504,7 +569,9 @@ export default function AiChatWidget() {
         ? result.task
         : deleting && !bulkDeleting
           ? result.deletedTask
-          : undefined
+          : deleting
+            ? undefined
+            : result.task
       const completedTasks = bulkDeleting ? result.deletedTasks : undefined
       if (!completedTask && (!completedTasks || completedTasks.length === 0)) {
         invalidatePreview = true

@@ -486,7 +486,7 @@ function detectAiIntent(message: string, hasPendingAction = false): AiIntent {
   }
   if (isPersonalTaskUpdate) return 'UPDATE_PERSONAL_TASK'
   const isPersonalTaskDeletion =
-    /\b(?:delete|remove|archive)\b.{0,80}\b(?:personal\s+)?(?:task|to-?do)\b|(?:xóa|xoá|gỡ|lưu trữ).{0,80}(?:công việc|nhiệm vụ)\b|(?:xóa|xoá|gỡ|lưu trữ).{0,80}\b(?:personal\s+)?(?:task|to-?do)\b/i.test(
+    /\b(?:delete|remove|archive)\b.{0,80}\b(?:personal\s+)?(?:task|to-?do)\b|(?:xóa|xoá|gỡ|lưu trữ).{0,80}(?:công việc|nhiệm vụ)\b|(?:xóa|xoá|gỡ|lưu trữ).{0,80}\b(?:personal\s+)?(?:task|to-?do)\b|^\s*(?:(?:hãy|vui\s+lòng)\s+)?(?:xóa|xoá)\s+(?:(?:giúp\s+tôi|cho\s+tôi)\s+)?(?!(?:dự\s+án|nhóm|project\b|team\b)\s)\S/i.test(
       message,
     )
   if (isPersonalTaskDeletion) {
@@ -816,7 +816,7 @@ function extractPersonalTaskDeletionTarget(
       '',
     )
     .replace(
-      /^(?:(?:the|my|a|an)\s+)*(?:(?:personal)\s+)?(?:task|to-?do)\b\s*|^(?:công việc|nhiệm vụ)(?:\s+cá nhân)?\s*/i,
+      /^(?:(?:giúp\s+tôi|help\s+me|cho\s+tôi)\s+)?(?:(?:the|my|a|an)\s+)*(?:(?:personal)\s+)?(?:task|to-?do)\b\s*|^(?:(?:giúp\s+tôi|cho\s+tôi)\s+)?(?:công việc|nhiệm vụ)(?:\s+cá nhân)?\s*/i,
       '',
     )
     .replace(

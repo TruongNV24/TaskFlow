@@ -884,6 +884,41 @@ describe('AI personal task Agent', () => {
     assert.equal(server.personalTaskArchiveCount, 1)
   })
 
+  it('extracts Vietnamese deletion titles without command prefixes or truncating title words', async () => {
+    const task = personalTask({ title: 'viết thu hoạch 01' })
+    server.setPersonalTasks([task])
+
+    for (const request of [
+      'xóa giúp tôi công việc viết thu hoạch 01',
+      'xóa công việc cá nhân viết thu hoạch 01',
+      'hãy xóa công việc viết thu hoạch 01',
+      'xóa viết thu hoạch 01',
+    ]) {
+      const preparedResponse = await ask(server, request)
+      const prepared = await preparedResponse.json()
+      assert.equal(prepared.intent, 'DELETE_PERSONAL_TASK', request)
+      assert.equal(prepared.preview.title, 'viết thu hoạch 01', request)
+      await postAi(server, 'cancel', {
+        confirmationToken: prepared.preview.confirmationToken,
+      })
+    }
+
+    const meaningfulTitleTask = personalTask({
+      id: 'b17f8fa0-7f6b-4df2-85a4-bab57e976545',
+      title: 'giúp tôi viết thu hoạch 01',
+    })
+    server.setPersonalTasks([meaningfulTitleTask])
+    const meaningfulTitleRequest = await ask(
+      server,
+      'xóa công việc cá nhân giúp tôi viết thu hoạch 01',
+    )
+    const meaningfulTitle = await meaningfulTitleRequest.json()
+    assert.equal(meaningfulTitle.preview.title, 'giúp tôi viết thu hoạch 01')
+    await postAi(server, 'cancel', {
+      confirmationToken: meaningfulTitle.preview.confirmationToken,
+    })
+  })
+
   it('supports explicit yes confirmation only for the current pending deletion', async () => {
     const archiveCount = server.personalTaskArchiveCount
     server.setPersonalTasks([personalTask()])
@@ -1430,6 +1465,30 @@ describe('AI personal task Agent', () => {
     assert.equal(server.taskInsertCount, 0)
   })
 
+  it('prepares and confirms the reported Vietnamese personal task request', async () => {
+    const isolatedServer = await startTestServer()
+    try {
+      const request = 'tạo công việc cá nhân tên là task flow 1, hạn là ngày mai'
+      const preparedResponse = await ask(isolatedServer, request)
+      const prepared = await preparedResponse.json()
+
+      assert.equal(preparedResponse.status, 200)
+      assert.equal(prepared.preview.title, 'task flow 1')
+      assert.ok(Date.parse(prepared.preview.dueAt) > Date.now())
+      assert.equal(isolatedServer.taskInsertCount, 0)
+
+      const confirmation = await postAi(isolatedServer, 'confirm', {
+        confirmationToken: prepared.preview.confirmationToken,
+      })
+      const result = await confirmation.json()
+      assert.equal(confirmation.status, 201)
+      assert.equal(result.task.title, 'task flow 1')
+      assert.equal(isolatedServer.taskInsertCount, 1)
+    } finally {
+      await isolatedServer.close()
+    }
+  })
+
   it('recognizes a general request to create a task and asks for its title', async () => {
     const response = await ask(server, 'Tôi muốn bạn tạo công việc.')
     const result = await response.json()
@@ -1559,6 +1618,42 @@ describe('AI personal task Agent', () => {
     const replay = await postAi(server, 'confirm', { confirmationToken: token })
     assert.equal(replay.status, 410)
     assert.equal(server.taskInsertCount, 1)
+  })
+
+  it('rejects an expired create token and permits a fresh preview', async () => {
+    const isolatedServer = await startTestServer()
+    try {
+      const request = 'Create a personal task named "Refresh me".'
+      const initialResponse = await ask(isolatedServer, request)
+      const initial = await initialResponse.json()
+      const originalNow = Date.now
+      try {
+        Date.now = () => originalNow() + 11 * 60 * 1000
+        const expired = await postAi(isolatedServer, 'confirm', {
+          confirmationToken: initial.preview.confirmationToken,
+        })
+        assert.equal(expired.status, 410)
+        assert.equal((await expired.json()).error, 'confirmation_expired')
+        assert.equal(isolatedServer.taskInsertCount, 0)
+      } finally {
+        Date.now = originalNow
+      }
+
+      const refreshedResponse = await ask(isolatedServer, request)
+      const refreshed = await refreshedResponse.json()
+      assert.equal(refreshedResponse.status, 200)
+      assert.notEqual(
+        refreshed.preview.confirmationToken,
+        initial.preview.confirmationToken,
+      )
+      const confirmation = await postAi(isolatedServer, 'confirm', {
+        confirmationToken: refreshed.preview.confirmationToken,
+      })
+      assert.equal(confirmation.status, 201)
+      assert.equal(isolatedServer.taskInsertCount, 1)
+    } finally {
+      await isolatedServer.close()
+    }
   })
 
   it('prepares and confirms a multi-field personal task update while preserving unrequested fields', async () => {

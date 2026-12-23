@@ -19,12 +19,29 @@ const preview = {
 }
 
 function response(body: unknown): Response {
+  return responseWithStatus(body, 200)
+}
+
+function responseWithStatus(body: unknown, status: number): Response {
   return {
-    ok: true,
-    status: 200,
+    ok: status >= 200 && status < 300,
+    status,
     json: async () => body,
   } as Response
 }
+
+const createPreview = {
+  actionType: 'CREATE_PERSONAL_TASK',
+  title: 'task flow 1',
+  description: null,
+  dueAt: '2027-01-05T05:00:00.000Z',
+  priority: 'medium',
+  scope: 'personal',
+  validationStatus: 'valid',
+  confirmationRequired: true,
+  confirmationToken: 'create-token',
+  validationMessages: [],
+} as const
 
 async function openChatAndPrepareDeletion(fetchMock: ReturnType<typeof vi.fn>) {
   render(<AiChatWidget />)
@@ -34,6 +51,19 @@ async function openChatAndPrepareDeletion(fetchMock: ReturnType<typeof vi.fn>) {
   })
   fireEvent.click(screen.getByRole('button', { name: 'Gửi tin nhắn' }))
   await screen.findByRole('button', { name: 'Xác nhận xóa' })
+  expect(fetchMock).toHaveBeenCalledOnce()
+}
+
+async function openChatAndPrepareCreation(fetchMock: ReturnType<typeof vi.fn>) {
+  render(<AiChatWidget />)
+  fireEvent.click(screen.getByRole('button', { name: 'Mở TaskFlow AI' }))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Tin nhắn' }), {
+    target: {
+      value: 'tạo công việc cá nhân tên là task flow 1, hạn là ngày mai',
+    },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi tin nhắn' }))
+  await screen.findByRole('button', { name: 'Xác nhận' })
   expect(fetchMock).toHaveBeenCalledOnce()
 }
 
@@ -212,5 +242,118 @@ describe('AiChatWidget deletion workflow', () => {
     expect(fetchMock.mock.calls[2]?.[0]).toBe('/api/ai/confirm')
     expect(refresh).toHaveBeenCalledOnce()
     window.removeEventListener('taskflow-tasks-changed', refresh)
+  })
+})
+
+describe('AiChatWidget creation confirmation workflow', () => {
+  it('recognizes the created task returned by the backend', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response({
+          reply: 'Review the creation preview.',
+          preview: createPreview,
+          pendingActionToken: createPreview.confirmationToken,
+        }),
+      )
+      .mockResolvedValueOnce(
+        response({
+          reply: 'Đã tạo công việc cá nhân "task flow 1".',
+          intent: 'CREATE_PERSONAL_TASK',
+          task: {
+            id: 'task-created-1',
+            title: 'task flow 1',
+            description: null,
+            due_at: createPreview.dueAt,
+            priority: 'medium',
+            status: 'todo',
+          },
+        }),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+    const refresh = vi.fn()
+    window.addEventListener('taskflow-tasks-changed', refresh)
+
+    await openChatAndPrepareCreation(fetchMock)
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận' }))
+    expect(await screen.findByText('Đã tạo: task flow 1')).toBeTruthy()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(screen.queryByText(/Máy chủ chưa xác nhận/)).toBeNull()
+    window.removeEventListener('taskflow-tasks-changed', refresh)
+  })
+
+  it('does not report success when the backend rejects task creation', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response({
+          reply: 'Review the creation preview.',
+          preview: createPreview,
+          pendingActionToken: createPreview.confirmationToken,
+        }),
+      )
+      .mockResolvedValueOnce(
+        responseWithStatus(
+          { message: 'Không thể tạo công việc lúc này.' },
+          500,
+        ),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await openChatAndPrepareCreation(fetchMock)
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận' }))
+    expect(
+      await screen.findByText('Không thể tạo công việc lúc này.'),
+    ).toBeTruthy()
+    expect(screen.queryByText('Đã tạo: task flow 1')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('requests a fresh preview after the confirmation token expires', async () => {
+    const freshPreview = {
+      ...createPreview,
+      confirmationToken: 'fresh-create-token',
+    }
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response({
+          reply: 'Review the creation preview.',
+          preview: createPreview,
+          pendingActionToken: createPreview.confirmationToken,
+        }),
+      )
+      .mockResolvedValueOnce(
+        responseWithStatus(
+          {
+            error: 'confirmation_expired',
+            message: 'Phiên xác nhận đã hết hạn. Vui lòng xem trước lại.',
+          },
+          410,
+        ),
+      )
+      .mockResolvedValueOnce(
+        response({
+          reply: 'A fresh preview is ready.',
+          preview: freshPreview,
+          pendingActionToken: freshPreview.confirmationToken,
+        }),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await openChatAndPrepareCreation(fetchMock)
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận' }))
+    expect(
+      await screen.findByText('A fresh preview is ready.'),
+    ).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Xác nhận' })).toBeTruthy()
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/ai/confirm')
+    expect(fetchMock.mock.calls[2]?.[0]).toBe('/api/ai/chat')
+    expect(
+      JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body)).message,
+    ).toBe('tạo công việc cá nhân tên là task flow 1, hạn là ngày mai')
+    expect(screen.queryByText('Đã tạo: task flow 1')).toBeNull()
   })
 })

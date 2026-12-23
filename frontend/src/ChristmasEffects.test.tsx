@@ -15,11 +15,11 @@ afterEach(() => {
 })
 
 describe('ChristmasEffects', () => {
-  it('renders two decorated trees, real garland bulbs, snow and the night moon', () => {
+  it('renders garland bulbs, snow and the night moon without side trees', () => {
     const { container } = render(<ChristmasEffects />)
 
-    expect(container.querySelectorAll('.christmas-side-tree')).toHaveLength(2)
-    expect(container.querySelectorAll('.christmas-tree-bulb')).toHaveLength(26)
+    expect(container.querySelectorAll('.christmas-side-tree')).toHaveLength(0)
+    expect(container.querySelectorAll('.christmas-tree-bulb')).toHaveLength(0)
     expect(container.querySelectorAll('.christmas-light-bulb')).toHaveLength(18)
     expect(container.querySelectorAll('.christmas-snowflake').length).toBeGreaterThanOrEqual(60)
     expect(container.querySelector('.christmas-moon')).not.toBeNull()
